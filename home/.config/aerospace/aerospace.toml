@@ -99,6 +99,10 @@ cmd-ctrl-alt-shift-5 = 'move-node-to-workspace 5'
 cmd-ctrl-alt-tab       = 'workspace-back-and-forth'
 cmd-ctrl-alt-shift-tab = 'move-workspace-to-monitor --wrap-around next'
 
+# Cycle workspaces on the focused monitor, like a desktop alt-tab.
+alt-tab       = 'workspace --wrap-around next'
+alt-shift-tab = 'workspace --wrap-around prev'
+
 # Modes.
 cmd-ctrl-alt-r         = 'mode resize'
 cmd-ctrl-alt-semicolon = 'mode service'
