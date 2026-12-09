@@ -1,16 +1,25 @@
 #!/usr/bin/env bash
 
 # Reply to and resolve a PR review thread.
-# Usage: gh-pr-thread-resolve <thread-id> <body>
+# Usage: gh-pr-thread-resolve <thread-id> <body> [ADDRESSED|WONT_FIX|INVALID]
+# The reason defaults to ADDRESSED.
 
 set -euo pipefail
 
 command -v gh >/dev/null || { echo "error: gh required" >&2; exit 1; }
 
-[[ $# -eq 2 ]] || {
-  echo "usage: gh-pr-thread-resolve <thread-id> <body>" >&2
+usage() {
+  echo "usage: gh-pr-thread-resolve <thread-id> <body> [ADDRESSED|WONT_FIX|INVALID]" >&2
   exit 1
 }
+
+[[ $# -eq 2 || $# -eq 3 ]] || usage
+
+reason="${3:-ADDRESSED}"
+case "$reason" in
+  ADDRESSED | WONT_FIX | INVALID) ;;
+  *) echo "error: unknown reason '$reason'" >&2; usage ;;
+esac
 
 gh api graphql -f query='
   mutation($id: ID!, $body: String!) {
@@ -24,9 +33,9 @@ gh api graphql -f query='
   { echo "error: reply failed for $1" >&2; exit 1; }
 
 gh api graphql -f query='
-  mutation($id: ID!) {
-    resolveReviewThread(input: {threadId: $id}) {
+  mutation($id: ID!, $reason: PullRequestReviewThreadResolutionReason!) {
+    resolveReviewThread(input: {threadId: $id, resolutionReason: $reason}) {
       thread { isResolved }
     }
-  }' -f id="$1" > /dev/null ||
+  }' -f id="$1" -f reason="$reason" > /dev/null ||
   { echo "error: resolve failed for $1" >&2; exit 1; }

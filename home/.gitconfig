@@ -2,9 +2,14 @@
 	excludesFile = ~/.gitignore_global
 	hooksPath = ~/.githooks
 
-[include]
-	path = ~/.gitconfig.local
-
 [user]
 	email = 55367187+turkosaurus@users.noreply.github.com
 	name = turk
+
+# After [user], so a machine's local settings override the defaults above.
+[include]
+	path = ~/.gitconfig.local
+
+# Last: dotfiles always commits as turk, whatever the local identity is.
+[includeIf "gitdir:~/dotfiles/"]
+	path = ~/dotfiles/home/.gitconfig-turk
