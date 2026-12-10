@@ -34,6 +34,9 @@ stylua = "2"
 [env]
 GOPATH = "{{ env.HOME }}/go"
 GOBIN = "{{ env.HOME }}/.local/bin"
+# Xcode 15+ ld warns on cgo's repeated -lobjc at every link; -O2 -g keeps
+# Go's defaults, which setting CGO_LDFLAGS replaces. Empty elsewhere = unset.
+CGO_LDFLAGS = "{% if os() == 'macos' %}-O2 -g -Wl,-no_warn_duplicate_libraries{% endif %}"
 
 [env._]
 path = ["{{ config_root }}/home/bin"]
