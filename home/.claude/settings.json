@@ -117,7 +117,7 @@
       "Bash(rm:*)"
     ]
   },
-  "model": "opus",
+  "model": "claude-mythos-5-1",
   "hooks": {
     "Notification": [
       {
@@ -165,8 +165,8 @@
   "extraKnownMarketplaces": {
     "lantern": {
       "source": {
-        "source": "github",
-        "repo": "acme/skills"
+        "source": "directory",
+        "path": "/Users/scrubjay/w/skills/jay-update-freshdesk-mcp-readonly"
       }
     }
   },

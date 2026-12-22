@@ -13,6 +13,8 @@ accent = "#7aa2f7"
 status_indicators = "symbols"
 # Agent name in the border, like tmux pane-border-status top.
 show_agent_labels_on_pane_borders = true
+# Tabs below the panes, where the tmux window list sits.
+tab_bar_position = "bottom"
 
 [ui.sidebar.agents]
 row_gap = 1

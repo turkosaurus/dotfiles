@@ -2,14 +2,22 @@
 	excludesFile = ~/.gitignore_global
 	hooksPath = ~/.githooks
 
+# No name or email here: each machine sets its identity in
+# .gitconfig.local. Without one, committing fails rather than falling
+# back to the login name and hostname, which would leak them.
 [user]
-	email = 55367187+turkosaurus@users.noreply.github.com
-	name = turk
+	useConfigOnly = true
 
-# After [user], so a machine's local settings override the defaults above.
 [include]
 	path = ~/.gitconfig.local
 
-# Last: dotfiles always commits as turk, whatever the local identity is.
+# Last: personal repos always commit as turk, whatever the local
+# identity is. That's dotfiles by path (its worktrees match too; their
+# gitdir lives under ~/dotfiles/.git/), and anything with a
+# turkosaurus remote, in either ssh URL form.
 [includeIf "gitdir:~/dotfiles/"]
+	path = ~/dotfiles/home/.gitconfig-turk
+[includeIf "hasconfig:remote.*.url:**/github.com/turkosaurus/**"]
+	path = ~/dotfiles/home/.gitconfig-turk
+[includeIf "hasconfig:remote.*.url:**github.com:turkosaurus/**"]
 	path = ~/dotfiles/home/.gitconfig-turk

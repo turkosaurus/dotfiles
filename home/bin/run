@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+
+EXIT_REJECTED=125
+WORK_DIR=$PWD/.work
+
+read -r -d '' usage <<EOF || true
+usage:    $0 <task>
+purpose:  preview scripts for humans, run, and output to file for robots
+exported: fail, err, warn, info, debug
+
+Where <task> represents a script in $WORK_DIR/<task>.sh,
+emitting output to $WORK_DIR/<task>.log.
+EOF
+usage() { printf '%s\n' "$usage"; }
+
+if [[ ${1:-} == -h || ${1:-} == --help ]]; then
+  usage
+  exit 0
+fi
+
+color() {
+  local fd=${1:-2}
+  [[ -z ${NO_COLOR:-} ]] && [[ -n ${CLICOLOR_FORCE:-} || -t $fd ]]
+}
+strip() { sed $'s/\e\\[[0-9;]*m//g'; } ## 86 ANSI color seq
+
+log() {
+  local c=$1 level=$2
+  shift 2
+  local pre=""
+  local post=""
+  if color; then
+    pre=$'\e['"$c"m post=$'\e[0m'
+  fi
+  printf '%s%-8s%s%s\n' "$pre" "$level" "$post" "$*" >&2
+}
+err() { log 31 error: "$@"; }
+warn() { log 33 warn: "$@"; }
+#shellcheck disable=SC2329
+info() { log 34 info: "$@"; }
+#shellcheck disable=SC2329
+debug() { log 36 debug: "$@"; }
+fail() {
+  err "$@"
+  exit 1
+}
+export -f color log err warn info debug fail
+
+reject() {
+  log 35 reject: "$@"
+  printf 'reject: %s\n' "$*" >>"$out"
+  exit "$EXIT_REJECTED"
+}
+
+if [[ $# -lt 1 ]]; then
+  usage >&2
+  fail "missing <task>"
+fi
+task=$1
+cmd="$WORK_DIR/$task.sh"
+out="$WORK_DIR/$task.log"
+
+if ! [[ -f "$cmd" ]]; then
+  fail "not found: $cmd"
+fi
+if ! [[ -x "$cmd" ]]; then
+  fail "not executable: $cmd"
+fi
+
+show() {
+  if ! command -v bat &>/dev/null; then
+    warn "bat: not installed, using cat"
+    cat "$1"
+    return
+  fi
+  bat "$1"
+}
+
+show "$cmd"
+
+if [[ -t 0 ]]; then
+  read -r -p "RUN: [enter] || FLAW:" reason
+  if [[ -n $reason ]]; then
+    reject "$reason"
+  fi
+fi
+
+if color 1; then
+  export CLICOLOR_FORCE=1
+fi
+
+{
+  "$cmd" 2>&1 | tee /dev/fd/3 | strip >>"$out"
+  EXIT_CODE=${PIPESTATUS[0]}
+} 3>&1
+exit "$EXIT_CODE"

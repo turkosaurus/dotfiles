@@ -1,8 +1,6 @@
 # Style Guilde
 
-## plans
-
-Always read `plan.toml` in the cwd as a first step.
+## worktrees
 
 Every worktree under `~/w/<repo>/<branch>/` has two plan files (both gitignored):
 
@@ -79,8 +77,7 @@ For other TOML files (e.g. `mise.toml`, config files), use `yq -p toml -o toml -
 
 ## usage rules
 - Never commit or push.
-- Permissions should allow extensive read, very limited write.
-- Add tool permissions to `~/dotfiles/home/.claude/settings.base.json` and run `dotsync -lv` to sync.
+- Permissions should allow extensive read, very limited write, edit permissions at `~/dotfiles/home/.claude/settings.base.json` and run `dotsync -lv` to sync.
 - If the same permission needs to be requested repeatedly, write a script with narrow permissions that I can review and approve for the session.
 - All config or learned behavior should be exclusively in ~/dotfiles
 

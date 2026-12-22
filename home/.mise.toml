@@ -30,6 +30,7 @@ fd = "10"
 shfmt = "3"
 shellcheck = "0.11"
 stylua = "2"
+bat = "0"
 
 [env]
 GOPATH = "{{ env.HOME }}/go"
