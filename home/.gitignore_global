@@ -1,6 +1,7 @@
 plan.md
 plan.toml
 
+**/.work/
 **/.claude/settings.local.json
 
 **/.claude/.cc-writes/
