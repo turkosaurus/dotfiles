@@ -4,19 +4,15 @@ EXIT_REJECTED=125
 WORK_DIR=$PWD/.work
 
 read -r -d '' usage <<EOF || true
-usage:    $0 <task>
+usage:    $0 [-n|--dry-run] <task>
 purpose:  preview scripts for humans, run, and output to file for robots
 exported: fail, err, warn, info, debug
+flags:    -n, --dry-run   preview only, skip the run
 
 Where <task> represents a script in $WORK_DIR/<task>.sh,
 emitting output to $WORK_DIR/<task>.log.
 EOF
 usage() { printf '%s\n' "$usage"; }
-
-if [[ ${1:-} == -h || ${1:-} == --help ]]; then
-  usage
-  exit 0
-fi
 
 color() {
   local fd=${1:-2}
@@ -52,6 +48,26 @@ reject() {
   exit "$EXIT_REJECTED"
 }
 
+dry_run=0
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    -n | --dry-run)
+      dry_run=1
+      shift
+      ;;
+    -*)
+      usage >&2
+      fail "unknown flag: $1"
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
 if [[ $# -lt 1 ]]; then
   usage >&2
   fail "missing <task>"
@@ -78,10 +94,14 @@ show() {
 
 show "$cmd"
 
+if [[ $dry_run -eq 1 ]]; then
+  exit 0
+fi
+
 if [[ -t 0 ]]; then
-  read -r -p "RUN: [enter] || FLAW:" reason
-  if [[ -n $reason ]]; then
-    reject "$reason"
+  read -r -p "Run? [y/<reason>] " answer
+  if [[ $answer != [yY] ]]; then
+    reject "${answer:-no reason given}"
   fi
 fi
 
