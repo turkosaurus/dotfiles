@@ -2,77 +2,74 @@
 
 ## plans
 
-Always read `plan.toml` in the cwd as a first step.
+Always read the plan in the cwd as a first step: `work meta get` (JSON), or `work status` for a readable view.
 
-Every worktree under `~/w/<repo>/<branch>/` has two plan files (both gitignored):
+Every unit of work is a directory under `~/w`, each with a gitignored `.work/` dir:
 
-- `plan.toml` — structured, tool-managed. Canonical schema:
-  `dotfiles/cmd/work/plan.go`. Fields: `title`, `status`, `due`,
-  `tasks[]`, `slack`, `[[issue]]`, `[[pr]]` with `[[pr.comment]]`.
-  Populated by `work sync`.
-- `plan.md` — freeform scratchpad. Human notes, LLM output, outlining,
-  temp thoughts. The `work` tool never touches this file. Top of the
-  doc is for humans; bottom is for LLMs.
+- **Worktree** `~/w/<repo>/<branch>/` — a git worktree for a branch.
+- **Issue stub** `~/w/<repo>/<num>/` — a plain directory for an issue with no worktree yet. Sprint sync creates these for assigned sprint issues, and `work new <issue-url>` creates one by hand. Running `work .` inside a stub branches a worktree from its `slug`. Ops-only issues keep their jobs in the stub.
 
-Use `work list` for the cross-worktree view.
+Inside `.work/`:
 
-### what goes where in plan.toml
+- `meta.toml` — structured, tool-managed. Canonical schema: `dotfiles/cmd/work/plan.go`. Fields: `title`, `status`, `due`, `slug`, `tasks[]`, `slack`, `[[issue]]` (with `deliverable`, `change`, `deploy` checklists), and `[[pr]]` (with `change`, `deploy`).
+- `review.toml` — incoming `[[pr.comment]]` review threads, written by `work sync`.
+- `<job>.sh` and `<job>.log` — jobs run through `work run` (see "run jobs").
 
-Two fields look similar but hold different things — keep them straight:
+A worktree that still has only a legacy `plan.toml` is reported as unmigrated and otherwise ignored. `plan.md` stays a freeform scratchpad that `work` never touches; top of the doc is for humans, bottom is for LLMs.
 
-- **`tasks[]`** — the ordered backlog of things **I** need to do to
-  resolve what this plan represents. Anything actionable belongs here:
-  outgoing review comments I need to author, fixes I need to make,
-  follow-ups to open on other PRs, deploys to run, decisions I owe
-  someone. Position matters; the top of the list is what's next.
-- **`[[pr]].comment`** — incoming review comments on **code I own**
-  (my PR) that I need to respond to. Written by `/pr-review` from
-  fetched GitHub review comments. Each entry has `status`, `reply`,
-  `fix_ref`, etc. to track my response.
+Use `work list` for the cross-worktree view: one row per issue stub and one row per PR.
 
-**Rule of thumb**: if it's a thing I need to *do*, it goes in
-`tasks[]`. If it's a review comment someone left on my code that I
-need to reply to or address, it goes in the matching `[[pr]].comment`.
-When in doubt (e.g. "author a comment on someone else's PR"), it's a
-task — the destination is outbound.
+There are no free-floating tasks. Work either belongs to an existing plan or gets an issue (`gh issue create`, then `work new <issue-url>`).
 
-Anything queued for later — even inside a code-review flow — should
-land in `tasks[]` so `work list` and `work sync` surface it.
+### what goes where
 
-### editing plan.toml
+Several lists look similar but hold different things. Keep them straight:
+
+- **`tasks[]`** — the ordered backlog of things **I** need to do to resolve what this plan represents: outgoing review comments to author, fixes to make, follow-ups on other PRs, decisions I owe someone. Position matters; the top of the list is what's next. Not shown on GitHub.
+- **`[[issue]].deliverable`** — what the issue promises, as shown in the issue's footer on GitHub. Each is plain text (ticked by hand), a PR URL (ticked when it merges), or `closes <PR URL>` (the final PR).
+- **`change` and `deploy`** on an issue or PR — the checklist to finish it: `change` makes the change, `deploy` makes it real after merge. Each item has `action`, `confirmation`, and `jobs` (names of `.work/<job>.sh` scripts). Shown in that issue's or PR's footer on GitHub.
+- **`[[pr]].comment`** (in `review.toml`) — incoming review comments on **code I own** that I need to respond to. Each entry has `status`, `reply`, `fix_ref`, etc. to track my response.
+
+**Rule of thumb**: a thing I need to *do* goes in `tasks[]`, unless it is a step that finishes or ships the issue or PR, which goes in `change` or `deploy`. A review comment someone left on my code goes in the matching `[[pr]].comment`. When in doubt (e.g. "author a comment on someone else's PR"), it's a task; the destination is outbound.
+
+### editing plans
 
 Prefer, in order:
 
-1. **`/work update`** — the skill that owns plan.toml mutations.
-   Callable directly (`/work update "..."`) or from another skill.
-   Handles routing (worktree tasks vs top-level task vs
-   `[[pr.comment]]`) and the multi-line formatting rules.
+1. **`/work update`** — the skill that owns plan mutations. Callable directly (`/work update "..."`) or from another skill. Handles routing and receipts.
 2. **`work` CLI verbs** for things with a verb:
 
 | Change | Command |
 |---|---|
-| new worktree/task | `work new [title]` |
-| set status | `work status -o\|-w\|-W\|-c` (open, waiting, working, closed) |
+| issue stub | `work new <issue-url>` |
+| worktree for a PR | `work new <pr-url>` |
+| worktree from a stub | `work .` inside the stub |
+| set status or due | `work set` |
 | refresh from GitHub | `work sync` |
-| open in $EDITOR | `work edit` |
+| open in $EDITOR | `work edit .` (`--review` for comments) |
 | parse-check | `work validate [-a]` |
-| fold task into worktree | `work promote` |
+| push footer changes to GitHub | `work push [-a]` (user only, needs a terminal) |
+| open the linked issue's stub | `work edit . --issue` |
 
-3. **`yq -p toml -o toml -i`** as a last resort for fields without a
-   verb — most notably `[[pr.comment]]` entries. `/work update` uses
-   this under the hood; call it directly only when the skill layer
-   isn't a fit. Never hand-edit or `sed`. `[[pr]]` is an array, so
-   index into it explicitly:
+3. **`work meta get | jq '<edit>' | work meta put`** for everything else. `put` validates the whole plan, rejects unknown fields, writes nothing on error, never drops review comments a payload omits, and prints machine receipts. Never use `yq`, `sed`, or hand edits on plan files.
 
 ```bash
-yq -p toml -o toml -i '.pr[0].comment += [{"title":"…","status":"open","source":"…","author":"…","thread":"…","fix_ref":"","comment":"…","plan":"","reply":""}]' plan.toml
+work meta get | jq '.tasks += ["follow up on #4412"]' | work meta put
+work meta get | jq --arg t T_ABC1 '(.pr[].comment[]? | select(.thread == $t)).status = "done"' | work meta put
 ```
 
-Update a comment's status by PR index and comment index:
+### footers
 
-```bash
-yq -p toml -o toml -i '.pr[0].comment[0].status = "closed"' plan.toml
-```
+Each issue's and PR's checklist (`deliverable`, `change`, `deploy`) is rendered as a footer at the end of its GitHub body, between `<!-- work:footer -->` and `<!-- /work:footer -->`. `work` owns only the text between those markers and never touches the rest of the body.
+
+- **GitHub is canonical.** Ticks sync both ways: a box ticked on GitHub lands in `meta.toml` on the next sync, and a local tick is pushed. If both sides changed the same item, or the list itself was edited on GitHub, sync reports a conflict and writes nothing.
+- **`work sync` only pulls.** It never writes to GitHub and never prompts for it; it ends with `N footer pushes pending: work push` when local changes are waiting.
+- **`work push` is the only thing that writes footers.** It shows the diff, needs a terminal, and asks `[y/N]`; `-y` has no effect. Agents never run it: tell the user to.
+- **An issue's checklist lives only in its stub.** A worktree's `[[issue]]` is just a reference (url, title, closed); `work meta put` refuses checklist content there and names the stub to use with `-C`. `work status` in a worktree shows the stub's checklist, and `work edit . --issue` opens it.
+- **Deliverables tick themselves** when their PR merges. A `closes <PR URL>` deliverable also puts a `Closes #N` line in that PR's footer. Sync reports an issue as ready to close once every closing PR is merged and its deploy items are done.
+- **Each job named in `jobs` is shown in the footer as an `sh` block**, read from `.work/<job>.sh` at sync time. Bodies may be public: never put secrets in a job script; read them from the environment or vault at run time.
+- **Item text is one line**, with no footer markers and no trailing `[^…]`, and is unique within its section. `work meta put` rejects anything else.
+- When rewriting a PR body (for example with `/write-tech`), keep the footer block byte-for-byte, or leave it out entirely and let the next `work sync` append it again.
 
 ## editing toml (non-plan)
 For other TOML files (e.g. `mise.toml`, config files), use `yq -p toml -o toml -i` — never `sed`, `awk`, or hand-editing when doing bulk changes.
@@ -133,13 +130,14 @@ tasks = [
 ]
 ```
 
-`/work update` enforces this when it writes multi-line fields.
+`work meta put` writes any value containing a newline as a TOML multi-line string, so these rules govern the content you send it: put the line breaks in the JSON string yourself.
 
 ## structured output
 
 Mechanical actions — proposing a fix, adding a task, updating a PR
-comment's status — must land in `plan.toml` (or in a `work` task
-file), not in chat prose. Chat is a **receipt**, not a re-statement.
+comment's status — must land in the plan (`.work/meta.toml` or
+`.work/review.toml`, via `work meta put`), not in chat prose. Chat is
+a **receipt**, not a re-statement.
 `/work update` is the composition surface: every skill that mutates
 plan state should route writes through it.
 
@@ -168,6 +166,18 @@ status=ok
 On ambiguity `/work update` returns `status=ambiguous`, plus `reason=`
 and `suggest=` fields. The caller decides whether to prompt or fall
 back.
+
+## run jobs
+
+Anything that mutates state outside the repo (deploys, migrations, bulk API calls, posting replies) is not executed by the agent. Run bare `work run` once to create `.work/` with `lib.sh` and `template.sh`, copy `.work/template.sh` to `.work/<job>.sh`, keep its shape, and hand me `work run <job>`. Do not run it yourself.
+
+Jobs start with exactly `#!/usr/bin/env bash` and keep the template's `source "${WORK_LIB:?...}"` line, which is how `work run` supplies `info`, `warn`, `err`, `debug`, and `fail`. Do not redefine those helpers. A job is self-contained: it does not source or execute other files in `.work/`, since only the job itself is shown for review.
+
+Use `info`/`warn` for progress and `cmd || fail "what went wrong"` for failures. No `set -e` and no `set -o pipefail`: every failure point stays visible in the script. Write escapes as `$'\e'` or `printf '\033'` text, never raw control bytes, which `work run` refuses. `work run` also checks the script with `bash -n` and shellcheck before showing it, so fix findings before handing off.
+
+The `Run? [y/N]` prompt is the consent. Scripts carry no `LIVE`, `DRY_RUN`, or `--yes` gates that would turn `y` into a no-op. If I need to see a rendered payload before it goes out, print it with `info` and send in the same run, or write a separate preview job.
+
+After I run it, read `.work/<job>.log`. A trailing `reject: <reason>` line means fix and hand off again; otherwise the log holds the job's output.
 
 ## tool use
 Prefer classic unix workflows like piping and writing to files.

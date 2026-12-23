@@ -1,9 +1,9 @@
 ---
 name: work
-description: Verb-dispatched skill wrapping the `work` CLI. `update` routes intent into plan.toml (callable by other skills); `plan` reviews and prioritizes.
+description: Verb-dispatched skill wrapping the `work` CLI. `update` routes intent into a worktree's or issue stub's `.work/meta.toml` and `.work/review.toml` (callable by other skills); `plan` reviews and prioritizes.
 user-invocable: true
 disable-model-invocation: false
-allowed-tools: Bash(work *), Bash(yq *), Bash(gh *), Bash(gh-sprint-fetch), Bash(cat *), Bash(ls *), mcp__slack__*, Read
+allowed-tools: Bash(work *), Bash(jq *), Bash(gh *), Bash(gh-sprint-fetch), Bash(cat *), Bash(ls *), mcp__slack__*, Read
 argument-hint: <update|plan> [args]
 ---
 
@@ -11,7 +11,7 @@ argument-hint: <update|plan> [args]
 
 One skill, two verbs. First positional argument dispatches.
 
-- `update` — write to plan.toml. Callable by other skills.
+- `update` — write to a plan. Callable by other skills.
 - `plan` — review and prioritize. Read-only.
 
 If no verb is given, fall through to `plan` (the common case: "what's
@@ -19,20 +19,46 @@ next in this worktree?"). If the first arg is neither `update` nor
 `plan` nor a recognized `plan`-mode focus keyword, treat it as
 freeform intent for `update`.
 
+## Where plans live
+
+Every unit of work is a directory under `~/w` with a `.work/` dir:
+
+- **Worktree** `~/w/<repo>/<branch>/`: a git worktree.
+- **Issue stub** `~/w/<repo>/<num>/`: a plain dir for an issue that
+  has no worktree yet, created by sprint sync or
+  `work new <issue-url>`. Ops-only issues keep their jobs here.
+
+Inside `.work/`:
+
+- `meta.toml` — title, status, due, slug, `tasks[]`, `[slack]`,
+  `[[issue]]` (with `deliverable`, `change`, `deploy`), and `[[pr]]`
+  (with `change`, `deploy`).
+- `review.toml` — incoming `[[pr.comment]]` threads, written by
+  `work sync`.
+
+A worktree that still has only a legacy `plan.toml` is reported as
+unmigrated and ignored; tell the user rather than editing it. An
+issue's checklist (`deliverable`, issue-level `change`/`deploy`) lives
+only in its stub; a worktree's `[[issue]]` is a reference, so edit the
+checklist with `work meta put -C <stub-dir>`. Never read or edit
+these files directly when a `work` verb covers it.
+
 ## `/work update`
 
-Route intent into `plan.toml`. Always emit a machine receipt on
-stdout so callers can parse the result without regex.
+Route intent into a plan. Always emit a machine receipt on stdout so
+callers can parse the result without regex.
 
 ### Input
 
 - Positional: `<intent>` — a natural-language description of the
   thing to record. Required.
 - `--to <target>` — optional hint. One of:
-  - `tasks` — append to current worktree's `plan.toml` `tasks[]`.
-  - `new-task` — create a top-level task via `work new "<title>"`.
-  - `pr-comment=<thread-id>` — write to a `[[pr.comment]]` entry
-    matching the given thread ID.
+  - `tasks` — append to the current worktree's `tasks[]`.
+  - `issue` — the work needs its own issue. Do not create one; return
+    `status=ambiguous` with `suggest=` naming the `gh issue create`
+    and `work new <issue-url>` steps for the user.
+  - `pr-comment=<thread-id>` — write to the `pr[].comment[]` entry
+    with that thread ID.
 - `--status <status>` — set status on the target. Valid values differ
   by target type (see [Status semantics](#status-semantics) below).
 - `--fix-ref <ref>` — set `fix_ref` on a pr-comment target.
@@ -44,10 +70,11 @@ Decide from context:
 
 | Signal | Target |
 |---|---|
-| Standing in a worktree, intent is local ("fix X here", "add tests") | append to that worktree's `tasks[]` |
-| Not tied to any worktree | `work new "<title>"` — top-level task |
-| Intent references a PR/issue already in some worktree's plan | that worktree's `tasks[]` |
-| Explicit review-comment thread ID present | matching `[[pr.comment]]` |
+| Standing in a worktree or stub, intent is local ("fix X here", "add tests") | append to its `tasks[]` |
+| Not tied to any worktree or stub | `issue` (suggest, never create) |
+| Intent references a PR/issue already in some plan | that plan's `tasks[]` |
+| Explicit review-comment thread ID present | matching `pr[].comment[]` |
+| Intent is a step needed to finish or ship a PR or issue | that entry's `change` or `deploy` list |
 
 When ambiguous, return `status=ambiguous` rather than guessing.
 
@@ -55,39 +82,50 @@ When ambiguous, return `status=ambiguous` rather than guessing.
 
 Prefer in order:
 
-1. `work` verbs: `work new "<title>"` for top-level task creation.
-2. `yq -p toml -o toml -i` for fields without a verb. Path shape:
-   `.pr[<n>].comment[<m>].{status,plan,reply,fix_ref}` or
-   `.tasks += ['''...''']`.
-3. Never hand-edit or `sed`.
+1. `work` verbs where one exists (`work status`, `work new <url>`,
+   `work sync`).
+2. `work meta get | jq '<edit>' | work meta put` for everything else.
+   `put` validates the whole plan, refuses unknown fields, writes
+   nothing on error, keeps review comments a payload omits, and
+   prints the machine receipt itself. Pass `-C <dir>` to target a
+   plan other than the current directory's.
+3. Never use `yq`, `sed`, or hand edits on plan files.
 
-### Multi-line formatting
-
-Values longer than ~40 chars **must** be written as TOML triple-
-single-quoted literals, hand-wrapped per AGENTS.md rules:
-
-- Every content line ≤ 70 chars.
-- First content line ≤ 40 chars (dense heading).
-- Triple quotes on their own lines.
-
-Because `yq`'s TOML encoder emits double-quoted strings with `\n`
-escapes, for multi-line values first write via `strenv`, then run
-`work edit` (or note in the receipt) that the field should be
-reformatted to triple-quoted by hand on next visit. Both forms parse
-identically.
+Examples:
 
 ```bash
-PLAN=$(cat <<'EOF'
-rename x -> count
-Update Store.Add so the loop counter is named
-clearly and matches the rest of the file.
-EOF
-) yq -p toml -o toml -i '.pr[0].comment[2].plan = strenv(PLAN)' plan.toml
+# append a task
+work meta get | jq '.tasks += ["rename x -> count in Store.Add"]' | work meta put
+
+# draft a plan and reply on a review comment, by thread ID
+work meta get | jq --arg t T_ABC1 \
+    --arg plan 'add nil check on Fetch caller' \
+    --arg reply 'added nil-check on Fetch caller' '
+    (.pr[].comment[]? | select(.thread == $t)) |= (
+      .plan = $plan | .reply = $reply | .status = "pending")' \
+  | work meta put
+
+# add a deploy step with a job and a confirmation to the first PR
+work meta get | jq '.pr[0].deploy += [{
+    "action": "apply terraform to staging",
+    "confirmation": "curl staging/health returns 419",
+    "jobs": ["staging-plan", "staging-apply"]}]' | work meta put
 ```
+
+Jobs named in `jobs` are `.work/<job>.sh` scripts the user runs with
+`work run`; see AGENTS.md "run jobs".
+
+`deliverable`, `change` and `deploy` render as a footer on the issue's
+or PR's GitHub body (AGENTS.md "footers"). Item text must be one line,
+unique within its section, with no trailing `[^…]`. After editing
+them, tell the user to run `work push` on a terminal. `work sync` only
+pulls. Never run `work push` yourself, and never edit the footer block
+in a GitHub body by hand.
 
 ### Machine receipt
 
-Print to stdout, one `key=value` per line, no quoting:
+`work meta put` prints one block per changed field, then the status.
+Pass it through unchanged:
 
 ```
 target=pr[0].comment[2].plan
@@ -95,12 +133,13 @@ action=set
 status=ok
 ```
 
-On ambiguity:
+On error `put` prints `status=error` and `reason=`. On ambiguity this
+skill prints:
 
 ```
 status=ambiguous
 reason=intent mentions PR #4412 but current worktree has no matching pr
-suggest=/work update "..." --to new-task
+suggest=/work update "..." --to issue
 ```
 
 ### Human receipt (for the calling skill or the user)
@@ -142,7 +181,7 @@ Hinted, from `/pr-review`:
 
 Two different vocabularies — don't mix them.
 
-**Worktree / top-level task** (`plan.status`, task status):
+**Worktree / issue stub** (`status`):
 
 | Value | Meaning | Handling in `/work plan` |
 |---|---|---|
@@ -151,7 +190,7 @@ Two different vocabularies — don't mix them.
 | `waiting` | In progress but blocked on someone else. | **Review first.** Clear out anything almost-done; ping collaborators on the rest. |
 | `closed` | Completed. | Ignore. |
 
-**PR comment** (`[[pr.comment]].status`) — mirrors `/pr-review`'s
+**PR comment** (`pr[].comment[].status`) — mirrors `/pr-review`'s
 three phases:
 
 | Value | Meaning | Phase transition |
@@ -162,52 +201,54 @@ three phases:
 
 The worktree vocabulary (`working`/`waiting`/`closed`) does **not**
 apply to PR comments. `pending` does **not** apply to worktrees or
-tasks.
+stubs.
 
 ## `/work plan`
 
 Review and prioritize. Never writes. Two modes:
 
-- **Focused** (no arg, inside a worktree; or `/work plan <focus>`
-  where `<focus>` names a branch or repo): read that worktree's
-  `plan.toml`, consult ordered `tasks[]`, recommend the top item and
-  flag dependencies. Cross-reference `[pr]`, `[[issue]]`, `[slack]`.
+- **Focused** (no arg, inside a worktree or stub; or
+  `/work plan <focus>` where `<focus>` names a branch, repo, or issue
+  number): read that plan with `work meta get`, consult ordered
+  `tasks[]` and any unchecked `change`/`deploy`/`deliverable` items,
+  recommend the top item and flag dependencies. Cross-reference
+  `[[pr]]`, `[[issue]]`, `[slack]`.
 - **Daily** (`/work plan --daily`, or invoked outside any worktree
   with no arg): full sweep.
 
 ### Daily sweep
 
-1. **Refresh inventory** — sync every worktree's plan from GitHub:
+1. **Refresh inventory** — sync every plan from GitHub:
    ```bash
    work sync -a --yes
    work list
    ```
    Surface any `work validate -a` errors first — broken plan files
-   need attention before prioritization is meaningful.
+   need attention before prioritization is meaningful. `work list`
+   shows issue stubs and worktrees, one row per PR.
 
-2. **Slack sweep** — via `mcp__slack__*`. Fetch, diff against
-   plan.toml inventory, and propose captures for anything that
-   slipped through. Fall back gracefully if the MCP is unavailable.
+2. **Slack sweep** — via `mcp__slack__*`. Fetch, diff against the
+   plan inventory, and propose captures for anything that slipped
+   through. Fall back gracefully if the MCP is unavailable.
 
    1. **Fetch**:
       - saved items / bookmarks
       - recent DMs and @-mentions
       - threads with new replies for me
-   2. **Diff against inventory** — for every worktree plan under
-      `~/w/` and every task plan under `~/w/t/`, collect the
-      `[slack].url` and any Slack URLs embedded in `tasks[]` /
-      `[[pr.comment]]`. A Slack item counts as *already tracked*
-      if its thread URL matches one of these. Everything else is
-      a candidate.
+   2. **Diff against inventory** — for every plan under `~/w/`
+      (`work meta get -C <dir>` for each row of `work list`), collect
+      the `slack.url` and any Slack URLs embedded in `tasks[]` or PR
+      comments. A Slack item counts as *already tracked* if its
+      thread URL matches one of these. Everything else is a
+      candidate.
    3. **Filter for actionable** — a candidate is actionable when
       it's addressed to me and I haven't replied yet, or it names
       a deadline. Read the thread (`slack_read_thread`) before
       classifying — search snippets alone over-fire. Batch the
       thread reads to keep the API cost bounded.
    4. **Propose, don't execute** — for each actionable candidate,
-      emit a `work new` suggestion with status and due, plus a
-      matching follow-up task. See [Capturing new
-      work](#capturing-new-work) for the exact format.
+      suggest either a `tasks[]` entry on an existing plan or a new
+      issue. See [Capturing new work](#capturing-new-work).
 
 3. **Sprint context** — `gh-sprint-fetch` for active sprint name,
    dates, days remaining. If the invocation includes a GitHub project
@@ -255,39 +296,41 @@ Keep Slack summaries vague enough to avoid leaking sensitive content.
 ### Capturing new work
 
 When the plan surfaces work that isn't tracked anywhere (a Slack ask,
-a sprint item without a worktree), don't write it — suggest an
-invocation the user can accept. For a generic capture:
+a sprint item without a stub), don't write it — suggest an invocation
+the user can accept. There are no free-floating tasks: work either
+belongs to an existing plan's `tasks[]` or gets an issue.
+
+For work that fits an existing plan:
 
 ```
 Suggested: /work update "look at X for so-and-so"
 ```
 
-For a Slack-sourced capture, suggest the concrete `work new` line
-with status and due extracted from the thread, plus a follow-up so
-the ask doesn't fall off the back:
+For new work, suggest the issue and the stub:
 
 ```
 Slack: alfonso asked for xyz by friday (not tracked)
-Suggested: work new -W --due "2d" "do xyz for alfonso"
+Suggested: gh issue create -R getlantern/engineering -t "do xyz for alfonso"
+Then:      work new <issue-url>
 Follow-up: /work update "confirm with @alf that xyz done"
 ```
 
-After the user runs `work new`, backlink the source Slack thread in
-the new plan.toml's `[slack]` block so the next sweep won't re-suggest
-it:
+After the stub exists, backlink the source Slack thread so the next
+sweep won't re-suggest it:
 
 ```bash
-yq -p toml -o toml -i '.slack.url = "<thread-url>"' plan.toml
-yq -p toml -o toml -i '.slack.title = "<short summary>"' plan.toml
+work meta get -C <stub-dir> \
+  | jq '.slack.url = "<thread-url>" | .slack.title = "<short summary>"' \
+  | work meta put -C <stub-dir>
 ```
 
 ## Notes
 
 - **Never** write `plan.md`. That's the freeform scratchpad; `/work`
   never touches it.
-- The `plan.toml` at each worktree is the structured, tool-managed
-  metadata. `tasks[]` ordering is the user's curated intent —
-  respect it.
+- `.work/meta.toml` and `.work/review.toml` are the structured,
+  tool-managed metadata. `tasks[]` ordering is the user's curated
+  intent — respect it.
 - Be opinionated about what belongs on today's list. Make a call.
   Everything gets listed — nothing silently dropped.
 - Never commit or push.
