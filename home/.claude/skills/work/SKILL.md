@@ -30,7 +30,7 @@ Every unit of work is a directory under `~/w` with a `.work/` dir:
 
 Inside `.work/`:
 
-- `meta.toml` — title, status, due, slug, `tasks[]`, `[slack]`,
+- `meta.toml` — title, status, due, slug, `[slack]`,
   `[[issue]]` (with `deliverable`, `change`, `deploy`), and `[[pr]]`
   (with `change`, `deploy`).
 - `review.toml` — incoming `[[pr.comment]]` threads, written by
@@ -53,7 +53,8 @@ callers can parse the result without regex.
 - Positional: `<intent>` — a natural-language description of the
   thing to record. Required.
 - `--to <target>` — optional hint. One of:
-  - `tasks` — append to the current worktree's `tasks[]`.
+  - `deliverable` — add to the plan's issue (in its stub).
+  - `change` or `deploy` — add a step to the plan's PR (or issue).
   - `issue` — the work needs its own issue. Do not create one; return
     `status=ambiguous` with `suggest=` naming the `gh issue create`
     and `work new <issue-url>` steps for the user.
@@ -70,11 +71,15 @@ Decide from context:
 
 | Signal | Target |
 |---|---|
-| Standing in a worktree or stub, intent is local ("fix X here", "add tests") | append to its `tasks[]` |
-| Not tied to any worktree or stub | `issue` (suggest, never create) |
-| Intent references a PR/issue already in some plan | that plan's `tasks[]` |
+| Something the issue promises | that issue's `deliverable`, in its stub |
+| A step to make the change ("fix X here", "add tests") | the PR's `change` list, else the issue's |
+| A step after merge (deploy, rollout, verify in prod) | the PR's `deploy` list, else the issue's |
 | Explicit review-comment thread ID present | matching `pr[].comment[]` |
-| Intent is a step needed to finish or ship a PR or issue | that entry's `change` or `deploy` list |
+| Not tied to any issue or PR in a plan | `issue` (suggest, never create) |
+
+There is no private to-do list: every item lands in a footer on
+GitHub, so keep item text short, one line, and fit for the team to
+read.
 
 When ambiguous, return `status=ambiguous` rather than guessing.
 
@@ -94,8 +99,8 @@ Prefer in order:
 Examples:
 
 ```bash
-# append a task
-work meta get | jq '.tasks += ["rename x -> count in Store.Add"]' | work meta put
+# add a change step to the current worktree's PR
+work meta get | jq '.pr[0].change += [{"action": "rename x -> count in Store.Add"}]' | work meta put
 
 # draft a plan and reply on a review comment, by thread ID
 work meta get | jq --arg t T_ABC1 \
@@ -118,8 +123,9 @@ Jobs named in `jobs` are `.work/<job>.sh` scripts the user runs with
 `deliverable`, `change` and `deploy` render as a footer on the issue's
 or PR's GitHub body (AGENTS.md "footers"). Item text must be one line,
 unique within its section, with no trailing `[^…]`. After editing
-them, tell the user to run `work push` on a terminal. `work sync` only
-pulls. Never run `work push` yourself, and never edit the footer block
+them, tell the user to run `work sync` on a terminal, which shows the
+diff and asks before writing. `work sync -y` and runs without a
+terminal never write to GitHub. Never edit the footer block
 in a GitHub body by hand.
 
 ### Machine receipt
@@ -150,7 +156,7 @@ The caller re-emits the machine receipt as a compact table:
 wrote:
   pr[0].comment[2].plan   ← 42 chars
   pr[0].comment[2].status ← done
-  tasks[+]                ← 'follow up on #4412'
+  pr[0].change[+]         ← 'follow up on #4412'
 ```
 
 Never write prose describing the change. The write is the
@@ -209,8 +215,8 @@ Review and prioritize. Never writes. Two modes:
 
 - **Focused** (no arg, inside a worktree or stub; or
   `/work plan <focus>` where `<focus>` names a branch, repo, or issue
-  number): read that plan with `work meta get`, consult ordered
-  `tasks[]` and any unchecked `change`/`deploy`/`deliverable` items,
+  number): read that plan with `work meta get`, consult its unchecked
+  `change`/`deploy` items and the linked stub's deliverables,
   recommend the top item and flag dependencies. Cross-reference
   `[[pr]]`, `[[issue]]`, `[slack]`.
 - **Daily** (`/work plan --daily`, or invoked outside any worktree
@@ -237,8 +243,8 @@ Review and prioritize. Never writes. Two modes:
       - threads with new replies for me
    2. **Diff against inventory** — for every plan under `~/w/`
       (`work meta get -C <dir>` for each row of `work list`), collect
-      the `slack.url` and any Slack URLs embedded in `tasks[]` or PR
-      comments. A Slack item counts as *already tracked* if its
+      the `slack.url` and any Slack URLs embedded in checklist items
+      or PR comments. A Slack item counts as *already tracked* if its
       thread URL matches one of these. Everything else is a
       candidate.
    3. **Filter for actionable** — a candidate is actionable when
@@ -247,7 +253,7 @@ Review and prioritize. Never writes. Two modes:
       classifying — search snippets alone over-fire. Batch the
       thread reads to keep the API cost bounded.
    4. **Propose, don't execute** — for each actionable candidate,
-      suggest either a `tasks[]` entry on an existing plan or a new
+      suggest either a checklist item on an existing plan or a new
       issue. See [Capturing new work](#capturing-new-work).
 
 3. **Sprint context** — `gh-sprint-fetch` for active sprint name,
@@ -297,8 +303,8 @@ Keep Slack summaries vague enough to avoid leaking sensitive content.
 
 When the plan surfaces work that isn't tracked anywhere (a Slack ask,
 a sprint item without a stub), don't write it — suggest an invocation
-the user can accept. There are no free-floating tasks: work either
-belongs to an existing plan's `tasks[]` or gets an issue.
+the user can accept. There are no free-floating to-dos: work either
+belongs to an existing issue or PR's checklist, or gets an issue.
 
 For work that fits an existing plan:
 
@@ -329,7 +335,7 @@ work meta get -C <stub-dir> \
 - **Never** write `plan.md`. That's the freeform scratchpad; `/work`
   never touches it.
 - `.work/meta.toml` and `.work/review.toml` are the structured,
-  tool-managed metadata. `tasks[]` ordering is the user's curated
+  tool-managed metadata. Checklist order is the user's curated
   intent — respect it.
 - Be opinionated about what belongs on today's list. Make a call.
   Everything gets listed — nothing silently dropped.

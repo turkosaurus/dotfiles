@@ -11,7 +11,7 @@ Every unit of work is a directory under `~/w`, each with a gitignored `.work/` d
 
 Inside `.work/`:
 
-- `meta.toml` — structured, tool-managed. Canonical schema: `dotfiles/cmd/work/plan.go`. Fields: `title`, `status`, `due`, `slug`, `tasks[]`, `slack`, `[[issue]]` (with `deliverable`, `change`, `deploy` checklists), and `[[pr]]` (with `change`, `deploy`).
+- `meta.toml` — structured, tool-managed. Canonical schema: `dotfiles/cmd/work/plan.go`. Fields: `title`, `status`, `due`, `slug`, `slack`, `[[issue]]` (with `deliverable`, `change`, `deploy` checklists), and `[[pr]]` (with `change`, `deploy`).
 - `review.toml` — incoming `[[pr.comment]]` review threads, written by `work sync`.
 - `<job>.sh` and `<job>.log` — jobs run through `work run` (see "run jobs").
 
@@ -19,18 +19,17 @@ A worktree that still has only a legacy `plan.toml` is reported as unmigrated an
 
 Use `work list` for the cross-worktree view: one row per issue stub and one row per PR.
 
-There are no free-floating tasks. Work either belongs to an existing plan or gets an issue (`gh issue create`, then `work new <issue-url>`).
+`work` is for org work only, so there is no free-floating to-do list. The to-dos are the checklists below, and they are public on GitHub. New work gets an issue (`gh issue create`, then `work new <issue-url>`).
 
 ### what goes where
 
-Several lists look similar but hold different things. Keep them straight:
+Three lists look similar but hold different things. Keep them straight:
 
-- **`tasks[]`** — the ordered backlog of things **I** need to do to resolve what this plan represents: outgoing review comments to author, fixes to make, follow-ups on other PRs, decisions I owe someone. Position matters; the top of the list is what's next. Not shown on GitHub.
 - **`[[issue]].deliverable`** — what the issue promises, as shown in the issue's footer on GitHub. Each is plain text (ticked by hand), a PR URL (ticked when it merges), or `closes <PR URL>` (the final PR).
 - **`change` and `deploy`** on an issue or PR — the checklist to finish it: `change` makes the change, `deploy` makes it real after merge. Each item has `action`, `confirmation`, and `jobs` (names of `.work/<job>.sh` scripts). Shown in that issue's or PR's footer on GitHub.
 - **`[[pr]].comment`** (in `review.toml`) — incoming review comments on **code I own** that I need to respond to. Each entry has `status`, `reply`, `fix_ref`, etc. to track my response.
 
-**Rule of thumb**: a thing I need to *do* goes in `tasks[]`, unless it is a step that finishes or ships the issue or PR, which goes in `change` or `deploy`. A review comment someone left on my code goes in the matching `[[pr]].comment`. When in doubt (e.g. "author a comment on someone else's PR"), it's a task; the destination is outbound.
+**Rule of thumb**: what the issue promises is a deliverable; a step to make or ship the change is a `change` or `deploy` item on the issue or PR it belongs to; a review comment someone left on my code goes in the matching `[[pr]].comment`. Item text is one line, so keep it short and put detail in the issue or PR body.
 
 ### editing plans
 
@@ -45,16 +44,15 @@ Prefer, in order:
 | worktree for a PR | `work new <pr-url>` |
 | worktree from a stub | `work .` inside the stub |
 | set status or due | `work set` |
-| refresh from GitHub | `work sync` |
+| sync with GitHub | `work sync [-a]` |
 | open in $EDITOR | `work edit .` (`--review` for comments) |
 | parse-check | `work validate [-a]` |
-| push footer changes to GitHub | `work push [-a]` (user only, needs a terminal) |
 | open the linked issue's stub | `work edit . --issue` |
 
 3. **`work meta get | jq '<edit>' | work meta put`** for everything else. `put` validates the whole plan, rejects unknown fields, writes nothing on error, never drops review comments a payload omits, and prints machine receipts. Never use `yq`, `sed`, or hand edits on plan files.
 
 ```bash
-work meta get | jq '.tasks += ["follow up on #4412"]' | work meta put
+work meta get -C ~/w/engineering/4400 | jq '.issue[0].deliverable += [{"text": "runbook page"}]' | work meta put -C ~/w/engineering/4400
 work meta get | jq --arg t T_ABC1 '(.pr[].comment[]? | select(.thread == $t)).status = "done"' | work meta put
 ```
 
@@ -62,14 +60,13 @@ work meta get | jq --arg t T_ABC1 '(.pr[].comment[]? | select(.thread == $t)).st
 
 Each issue's and PR's checklist (`deliverable`, `change`, `deploy`) is rendered as a footer at the end of its GitHub body, between `<!-- work:footer -->` and `<!-- /work:footer -->`. `work` owns only the text between those markers and never touches the rest of the body.
 
-- **GitHub is canonical.** Ticks sync both ways: a box ticked on GitHub lands in `meta.toml` on the next sync, and a local tick is pushed. If both sides changed the same item, or the list itself was edited on GitHub, sync reports a conflict and writes nothing.
-- **`work sync` only pulls.** It never writes to GitHub and never prompts for it; it ends with `N footer pushes pending: work push` when local changes are waiting.
-- **`work push` is the only thing that writes footers.** It shows the diff, needs a terminal, and asks `[y/N]`; `-y` has no effect. Agents never run it: tell the user to.
+- **GitHub is canonical.** Ticks move both ways: a box ticked on GitHub lands in `meta.toml` on the next sync, and a local tick goes up on the next sync you approve. If both sides changed the same item, or the list itself was edited on GitHub, `work` reports a conflict and writes nothing.
+- **`work sync` fetches first, then asks before updating.** It always reads from GitHub. If local footer changes are waiting, it shows the diff and asks `[y/N]` before writing anything. Without a terminal it warns `non-tty prohibited from updating github`, and with `-y` it warns `--yes cannot approve github updates`; in both cases it writes nothing to GitHub. So agents can run `work sync -ay` safely; tell the user when updates are pending.
 - **An issue's checklist lives only in its stub.** A worktree's `[[issue]]` is just a reference (url, title, closed); `work meta put` refuses checklist content there and names the stub to use with `-C`. `work status` in a worktree shows the stub's checklist, and `work edit . --issue` opens it.
 - **Deliverables tick themselves** when their PR merges. A `closes <PR URL>` deliverable also puts a `Closes #N` line in that PR's footer. Sync reports an issue as ready to close once every closing PR is merged and its deploy items are done.
 - **Each job named in `jobs` is shown in the footer as an `sh` block**, read from `.work/<job>.sh` at sync time. Bodies may be public: never put secrets in a job script; read them from the environment or vault at run time.
 - **Item text is one line**, with no footer markers and no trailing `[^…]`, and is unique within its section. `work meta put` rejects anything else.
-- When rewriting a PR body (for example with `/write-tech`), keep the footer block byte-for-byte, or leave it out entirely and let the next `work sync` append it again.
+- When rewriting a PR body (for example with `/write-tech`), keep the footer block byte-for-byte, or leave it out entirely and let the next approved `work sync` append it again.
 
 ## editing toml (non-plan)
 For other TOML files (e.g. `mise.toml`, config files), use `yq -p toml -o toml -i` — never `sed`, `awk`, or hand-editing when doing bulk changes.
@@ -109,28 +106,19 @@ identifier path, or across an `->` arrow.
 
 ### TOML multi-line strings
 
-For any TOML string field long enough to warrant a multi-line literal
-(`tasks[]`, `[[pr.comment]].plan`, `.reply`, `.comment`, etc.):
+Only a few plan fields can hold more than one line: `[[pr.comment]].plan`, `.reply`, `.comment`, and `[slack].body`. Checklist items are always one line. For multi-line values:
 
-- Triple single quotes on their own lines.
-- Every content line ≤ 70 characters, hand-wrapped. Never rely on
-  terminal soft-wrap — a `cat plan.toml` on a 70-char terminal must
-  render every line without breaking.
-- First content line ≤ 40 characters. It acts as a dense heading; no
-  mandatory blank line after it.
+- Every content line ≤ 70 characters, hand-wrapped. Never rely on terminal soft-wrap — a `cat .work/review.toml` on a 70-char terminal must render every line without breaking.
+- First content line ≤ 40 characters. It acts as a dense heading; no mandatory blank line after it.
+
+Put the line breaks in the JSON string you send to `work meta put`; it writes any value containing a newline as a TOML multi-line string:
 
 ```toml
-tasks = [
-    '''
-    rename x -> count
-    Update Store.Add so the loop counter is named
-    clearly and matches the rest of the file's
-    conventions.
-    ''',
-]
+plan = """
+rename x -> count
+Update Store.Add so the loop counter is named
+clearly and matches the rest of the file."""
 ```
-
-`work meta put` writes any value containing a newline as a TOML multi-line string, so these rules govern the content you send it: put the line breaks in the JSON string yourself.
 
 ## structured output
 
@@ -151,7 +139,7 @@ the change — the write *is* the description.
 wrote:
   pr[0].comment[2].plan   ← 42 chars
   pr[0].comment[2].status ← done
-  tasks[+]                ← 'follow up on #4412'
+  pr[0].change[+]         ← 'follow up on #4412'
 ```
 
 **Machine receipt.** `/work update` returns `key=value` lines other
