@@ -78,7 +78,7 @@ Review comment status: `open` (synced, no plan yet), `pending` (plan and reply d
 
 ## Syncing with GitHub
 
-`work sync -ay` fetches everything from GitHub: PRs, issues, review comments, sprint stubs, and ticks made on GitHub. It never writes to GitHub. When local checklist changes are waiting it prints a warning such as `--yes cannot approve github updates (2 pending)`; tell the user to run `work sync` on their terminal, which shows the diff and asks before writing. Never try to answer that prompt.
+`work sync -ay` fetches everything from GitHub: PRs, issues, review comments, sprint stubs, and ticks made on GitHub. It never writes to GitHub. When local checklist changes are waiting it prints a warning such as `--yes cannot approve github updates (2 pending)`; tell the user to run `work sync` on their terminal, which shows the diff and asks before writing. Never try to answer that prompt. Worktrees whose PR merged are removed only when the user syncs on a terminal; from your shell they are left in place with a `non-tty prohibited from removing worktrees` warning, which is expected.
 
 ## Jobs
 

@@ -209,7 +209,9 @@ func fetchOne(dryRun bool, pushes *[]pendingPush) error {
 	// Skipped in dry-run so `-d` is genuinely read-only. Done before
 	// planSprint so trackedPlans sees a consistent view.
 	if res.autoClose && !dryRun {
-		if err := closeMergedWorktree(wt, res.closeReason); err != nil {
+		if !autoCloseAllowed() {
+			warnAutoCloseSkipped(1)
+		} else if err := closeMergedWorktree(wt, res.closeReason); err != nil {
 			pterm.Warning.Printfln("auto-close %s: %v", wt, err)
 		}
 	}
@@ -514,13 +516,21 @@ func fetchAll(dryRun bool, pushes *[]pendingPush) error {
 	// Sequential auto-close pass: git worktree operations don't parallel
 	// well and the tool's cwd may live in one of the removed dirs.
 	if !dryRun {
+		skipped := 0
 		for _, r := range results {
 			if !r.autoClose {
+				continue
+			}
+			if !autoCloseAllowed() {
+				skipped++
 				continue
 			}
 			if err := closeMergedWorktree(r.wt, r.closeReason); err != nil {
 				pterm.Warning.Printfln("auto-close %s: %v", r.wt, err)
 			}
+		}
+		if skipped > 0 {
+			warnAutoCloseSkipped(skipped)
 		}
 	}
 	sprintOut.flushLines()
@@ -845,4 +855,17 @@ func hasIssueURL(issues []Issue, url string) bool {
 		}
 	}
 	return false
+}
+
+// autoCloseAllowed reports whether sync may remove worktrees whose PR
+// merged or closed. Removal acts on the user's checkout, so it needs a
+// person at a terminal: agents run sync without one and are refused.
+// It is a var so tests can stand in for the terminal check.
+var autoCloseAllowed = stdinIsTerminal
+
+// warnAutoCloseSkipped reports worktrees left in place because no
+// terminal was attached.
+func warnAutoCloseSkipped(n int) {
+	pterm.Warning.Printfln(
+		"non-tty prohibited from removing worktrees (%d merged left in place)", n)
 }
