@@ -12,9 +12,12 @@ import (
 )
 
 type metaCmd struct {
-	Get *metaGetCmd `arg:"subcommand:get" help:"print the plan as JSON"`
-	Put *metaPutCmd `arg:"subcommand:put" help:"replace the plan with JSON from stdin"`
+	Get    *metaGetCmd    `arg:"subcommand:get" help:"print the plan as JSON"`
+	Put    *metaPutCmd    `arg:"subcommand:put" help:"replace the plan with JSON from stdin"`
+	Schema *metaSchemaCmd `arg:"subcommand:schema" help:"print the JSON Schema of a plan"`
 }
+
+type metaSchemaCmd struct{}
 
 type metaGetCmd struct {
 	Dir string `arg:"-C,--dir" help:"worktree dir (default: current)"`
@@ -39,8 +42,10 @@ func runMeta(c *metaCmd) error {
 			return exitWith(1)
 		}
 		return metaPut(dir, os.Stdin, os.Stdout)
+	case c.Schema != nil:
+		return metaSchema(os.Stdout)
 	}
-	return fmt.Errorf("meta: want get or put")
+	return fmt.Errorf("meta: want get, put, or schema")
 }
 
 // metaDir resolves --dir, defaulting to the current directory.

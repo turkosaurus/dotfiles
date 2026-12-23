@@ -32,6 +32,7 @@ type args struct {
 	Config   *configCmd   `arg:"subcommand:config" help:"open ~/.config/work/config.toml in $EDITOR"`
 	Merge    *mergeCmd    `arg:"subcommand:merge" help:"merge multiple plans into one"`
 	Run      *runCmd      `arg:"subcommand:run" help:"review and run .work/<job>.sh, logging to .work/<job>.log"`
+	Agents   *agentsCmd   `arg:"subcommand:agents" help:"print instructions for agents (read before touching plans or jobs)"`
 	Meta     *metaCmd     `arg:"subcommand:meta" help:"read or replace .work/meta.toml as JSON (agent edit surface)"`
 }
 
@@ -54,7 +55,7 @@ var knownSubcommands = map[string]bool{
 	"pick": true, "new": true, "main": true, "-": true,
 	"status": true, "set": true, "edit": true, "rm": true, "clean": true, "list": true, "sync": true,
 	"install": true, "legend": true, "validate": true, "config": true, "merge": true,
-	"run": true, "meta": true,
+	"run": true, "meta": true, "agents": true,
 }
 
 // globalFlags are the top-level flags that must precede a subcommand.
@@ -258,6 +259,8 @@ func dispatch(a *args) error {
 		return runRun(a.Run)
 	case a.Meta != nil:
 		return runMeta(a.Meta)
+	case a.Agents != nil:
+		return runAgents(a.Agents)
 	}
 	// Fallthrough (shouldn't happen: preprocessArgs inserts "pick" for no-args).
 	return runPick(&pickCmd{})
