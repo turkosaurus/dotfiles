@@ -30,7 +30,7 @@ func runAgents(c *agentsCmd) error {
 		if err != nil {
 			return fmt.Errorf("agents: %w", err)
 		}
-		return printPermissions(os.Stdout, defaultWorkDir, home)
+		return printPermissions(os.Stdout, os.Stderr, defaultWorkDir, home)
 	}
 	return printAgents(os.Stdout)
 }

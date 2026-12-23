@@ -252,6 +252,8 @@ type footerReport struct {
 	Aborted   []string // "<url>: <why>"
 	Notes     []string // drift, folds, and merged-but-open reports
 	Ready     []string // issue URLs ready to close
+
+	restores []pendingRestore // job scripts waiting for approval
 }
 
 // issueInfo is an issue as fetched from GitHub, with the PRs GitHub links
@@ -473,7 +475,7 @@ func collectFooters(dirs []string, store bodyStore, fetched map[string]issueInfo
 			rep.Imported = slices.DeleteFunc(rep.Imported, func(s string) bool { return strings.HasPrefix(s, url+" ") })
 			pushes = slices.DeleteFunc(pushes, func(p pendingPush) bool { return p.url == url })
 		}
-		h.restoreJobs(rep)
+		rep.restores = append(rep.restores, h.pendingRestores(rep)...)
 	}
 	for _, h := range ps.homes {
 		for _, iss := range h.plan.Issues {
@@ -644,7 +646,8 @@ func (ps *footerPass) sync(t *footerTarget) (pendingPush, bool) {
 		return pendingPush{}, false
 	}
 	local := ps.render(t)
-	r := mergeChecks(normalizeEOL(readBase(h.dir, t.url)), local, remote)
+	base := normalizeEOL(readBase(h.dir, t.url))
+	r := mergeChecks(base, local, remote)
 	if r.Conflict != "" {
 		rep.Conflicts = append(rep.Conflicts, fmt.Sprintf("%s: %s\n%s",
 			t.url, r.Conflict, lineDiff(remote, local)))
@@ -652,7 +655,7 @@ func (ps *footerPass) sync(t *footerTarget) (pendingPush, bool) {
 	}
 	parsed := parseFooter(remote)
 	if r.Import {
-		if err := ps.importFooter(t, parsed); err != nil {
+		if err := ps.importFooter(t, parsed, base); err != nil {
 			rep.Conflicts = append(rep.Conflicts, fmt.Sprintf("%s: cannot import footer: %v", t.url, err))
 			return pendingPush{}, false
 		}
@@ -700,8 +703,11 @@ func (ps *footerPass) checklist(t *footerTarget) checklist {
 
 // importFooter replaces t's checklist with the one parsed from GitHub,
 // or changes nothing and returns why it cannot.
-func (ps *footerPass) importFooter(t *footerTarget, parsed parsedFooter) error {
+func (ps *footerPass) importFooter(t *footerTarget, parsed parsedFooter, base string) error {
 	h := t.home
+	if err := ps.jobLinkError(t, parsed, base); err != nil {
+		return err
+	}
 	if t.issue >= 0 {
 		iss := h.plan.Issues[t.issue]
 		if err := parsed.applyIssue(&iss); err != nil {
@@ -715,6 +721,47 @@ func (ps *footerPass) importFooter(t *footerTarget, parsed parsedFooter) error {
 		return err
 	}
 	h.plan.PRs[t.pr] = pr
+	return nil
+}
+
+// jobLinkError refuses a footer that attaches a job to t which neither
+// t's local list nor the base attaches, when .work/<job>.sh exists here
+// and the footer does not show exactly its contents. Otherwise anyone who
+// can edit the body could link a local script and have the next update
+// publish it.
+func (ps *footerPass) jobLinkError(t *footerTarget, parsed parsedFooter, base string) error {
+	attached := map[string]bool{}
+	local := ps.checklist(t)
+	for _, items := range [][]item{local.change, local.deploy} {
+		for _, it := range items {
+			for _, job := range it.Jobs {
+				attached[job] = true
+			}
+		}
+	}
+	for _, s := range parseFooter(base).sections {
+		for _, it := range s.items {
+			for _, job := range it.jobs {
+				attached[job] = true
+			}
+		}
+	}
+	for _, s := range parsed.sections {
+		for _, it := range s.items {
+			for _, job := range it.jobs {
+				if attached[job] || validJobName(job) != nil {
+					continue // applyIssue and applyPR refuse a bad name
+				}
+				data, err := readJob(t.home.dir, job)
+				if errors.Is(err, fs.ErrNotExist) {
+					continue
+				}
+				if script, ok := parsed.scripts[job]; err != nil || !ok || script != string(data) {
+					return fmt.Errorf("job %s exists locally; not linking it from GitHub", job)
+				}
+			}
+		}
+	}
 	return nil
 }
 
@@ -749,17 +796,22 @@ func missingJobs(dir string, list checklist) []string {
 	return out
 }
 
-// restoreJobs recreates, from the queued footer scripts, each missing job
+// pendingRestore is a missing job script a footer shows, waiting for
+// the user's approval.
+type pendingRestore struct {
+	dir, url, job, script string
+}
+
+// pendingRestores lists, from the queued footer scripts, each missing job
 // named by the list as saved: an import save skipped restores nothing.
-// A script that fails a check is reported and not written.
-func (h *footerHome) restoreJobs(rep *footerReport) {
+func (h *footerHome) pendingRestores(rep *footerReport) []pendingRestore {
 	if len(h.restores) == 0 {
-		return
+		return nil
 	}
 	p, err := readPlan(metaPath(h.dir))
 	if err != nil {
 		rep.Notes = append(rep.Notes, fmt.Sprintf("%s: jobs not restored: %v", h.dir, err))
-		return
+		return nil
 	}
 	lists := map[string]checklist{}
 	for _, iss := range p.Issues {
@@ -768,25 +820,84 @@ func (h *footerHome) restoreJobs(rep *footerReport) {
 	for _, pr := range p.PRs {
 		lists[pr.URL] = prChecklist(pr)
 	}
+	var out []pendingRestore
 	for _, url := range slices.Sorted(maps.Keys(h.restores)) {
 		list, ok := lists[url]
 		if !ok {
 			continue
 		}
 		for _, job := range missingJobs(h.dir, list) {
-			script, ok := h.restores[url][job]
-			if !ok {
+			if script, ok := h.restores[url][job]; ok {
+				out = append(out, pendingRestore{dir: h.dir, url: url, job: job, script: script})
+			}
+		}
+	}
+	return out
+}
+
+// restoreTerminal and restoreConfirm are the terminal check and the
+// [y/N] question for restoring job scripts. Tests swap them.
+var (
+	restoreTerminal = stdinIsTerminal
+	restoreConfirm  = confirmAlways
+)
+
+// offerRestores writes the job scripts in rs that the user approves. A
+// footer's script is text anyone who can edit the body wrote, so each is
+// shown in full with its path and asked about on its own. Without a
+// terminal, or under --yes, it warns and writes nothing. A script that
+// fails a check is reported and never offered.
+func offerRestores(w io.Writer, rs []pendingRestore, terminal, yes bool, confirm func(string) bool) {
+	var rep footerReport
+	var ok []pendingRestore
+	for _, r := range rs {
+		if err := restoreCheck(r.dir, r.job, r.script); err != nil {
+			rep.Notes = append(rep.Notes, fmt.Sprintf("%s: job %s not restored: %v", r.url, r.job, err))
+			continue
+		}
+		ok = append(ok, r)
+	}
+	warn := pterm.Warning.WithWriter(w)
+	switch {
+	case len(ok) == 0:
+	case !terminal:
+		warn.Printfln("non-tty prohibited from restoring job scripts (%d pending)", len(ok))
+	case yes:
+		warn.Printfln("--yes cannot restore job scripts (%d pending)", len(ok))
+	default:
+		for _, r := range ok {
+			path := filepath.Join(relPath(r.dir), workDirName, r.job+".sh")
+			fmt.Fprint(w, escapeUnsafe(fmt.Sprintf("%s, from the footer of %s:\n%s", path, r.url, r.script)))
+			if !confirm("restore " + escapeUnsafe(path) + "?") {
+				rep.Notes = append(rep.Notes, fmt.Sprintf("%s: job %s not restored: declined", r.url, r.job))
 				continue
 			}
-			if err := restoreJob(h.dir, job, script); err != nil {
-				rep.Notes = append(rep.Notes, fmt.Sprintf("%s: job %s not restored: %v", url, job, err))
+			if err := restoreJob(r.dir, r.job, r.script); err != nil {
+				rep.Notes = append(rep.Notes, fmt.Sprintf("%s: job %s not restored: %v", r.url, r.job, err))
 				continue
 			}
 			rep.Restored = append(rep.Restored, fmt.Sprintf(
 				"restored .work/%s.sh in %s from the footer; review with work run -n %s",
-				job, relPath(h.dir), job))
+				r.job, relPath(r.dir), r.job))
 		}
 	}
+	printFooterReport(w, rep)
+}
+
+// restoreCheck reports why script may not be restored as job: the name
+// must be valid, and the script must pass checkSource and hold no footer
+// delimiter.
+func restoreCheck(dir, job, script string) error {
+	if err := validJobName(job); err != nil {
+		return err
+	}
+	if err := checkSource(filepath.Join(dir, workDirName, job+".sh"), []byte(script)); err != nil {
+		return err
+	}
+	if strings.Contains(script, footerOpen) || strings.Contains(script, footerClose) {
+		return errors.New("script contains a footer delimiter")
+	}
+	return nil
 }
 
 // restoreJob writes script as dir/.work/<job>.sh with mode 0755. The name
@@ -794,17 +905,11 @@ func (h *footerHome) restoreJobs(rep *footerReport) {
 // delimiter, .work must be a real directory, and the file must not exist
 // in any form, symlinks included.
 func restoreJob(dir, job, script string) error {
-	if err := validJobName(job); err != nil {
+	if err := restoreCheck(dir, job, script); err != nil {
 		return err
 	}
 	work := filepath.Join(dir, workDirName)
 	p := filepath.Join(work, job+".sh")
-	if err := checkSource(p, []byte(script)); err != nil {
-		return err
-	}
-	if strings.Contains(script, footerOpen) || strings.Contains(script, footerClose) {
-		return errors.New("script contains a footer delimiter")
-	}
 	fi, err := os.Lstat(work)
 	if err != nil {
 		return err
@@ -1232,6 +1337,7 @@ func footerFetch(w io.Writer, dirs []string, store bodyStore, fetched map[string
 	}
 	pushes, err := collectFooters(dirs, store, fetched, &rep)
 	printFooterReport(w, rep)
+	offerRestores(w, rep.restores, restoreTerminal(), confirmYes, restoreConfirm)
 	if err != nil {
 		return nil, fmt.Errorf("footers: %w", err)
 	}

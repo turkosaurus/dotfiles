@@ -444,10 +444,10 @@ func lintScript(script string, src []byte, stderr io.Writer) error {
 		log.Debug("shellcheck not installed")
 		return nil
 	}
-	// SCRIPTDIR means nothing for stdin, so name the script's own
-	// directory to keep following its source=lib.sh directive.
-	cmd := exec.Command("shellcheck", "-s", "bash", "-x",
-		"-P", filepath.Dir(script), "-")
+	// No -x: a source= directive in the script could name any file, and
+	// shellcheck's findings on it would leak what it holds. SC1091 is the
+	// "not following" notice that leaves behind.
+	cmd := exec.Command("shellcheck", "-s", "bash", "-e", "SC1091", "-")
 	cmd.Stdin = bytes.NewReader(src)
 	out, err = cmd.CombinedOutput()
 	// Findings exit non-zero; only a failure to run is worth noting.

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"reflect"
 	"slices"
 	"strings"
@@ -82,12 +83,12 @@ func pipelineSegments(line string) []string {
 func testPermissions(t *testing.T) permissionRules {
 	t.Helper()
 	var out bytes.Buffer
-	if err := printPermissions(&out, "/home/u/w", "/home/u"); err != nil {
+	if err := printPermissions(&out, io.Discard, "/home/u/w", "/home/u"); err != nil {
 		t.Fatal(err)
 	}
 	var doc struct {
 		Permissions permissionRules `json:"permissions"`
-		Sandbox     sandboxRules    `json:"sandbox"`
+		Sandbox     *sandboxRules   `json:"sandbox"`
 	}
 	dec := json.NewDecoder(&out)
 	dec.DisallowUnknownFields()
@@ -219,37 +220,76 @@ func TestPermissionsNoLooseMatch(t *testing.T) {
 	}
 }
 
-func TestPermissionsDenyAndSandbox(t *testing.T) {
-	cases := []struct{ work, home, want string }{
-		{"/home/u/w", "/home/u", "~/w"},
-		{"/home/u/src/w", "/home/u/", "~/src/w"},
-		{"/srv/w", "/home/u", "//srv/w"},
-		{"/home/user2/w", "/home/u", "//home/user2/w"},
-	}
-	for _, tc := range cases {
+func TestPermissionsNoExclusionNoWorkDeny(t *testing.T) {
+	for _, goos := range []string{"darwin", "linux"} {
+		withGOOS(t, goos)
 		var out bytes.Buffer
-		if err := printPermissions(&out, tc.work, tc.home); err != nil {
+		if err := printPermissions(&out, io.Discard, "/home/u/w", "/home/u"); err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(out.String(), "allowWrite") {
-			t.Errorf("%s: allowWrite emitted:\n%s", tc.work, out.String())
+		if strings.Contains(out.String(), "excludedCommands") {
+			t.Errorf("%s: excludedCommands emitted:\n%s", goos, out.String())
+		}
+		for _, r := range testPermissions(t).Deny {
+			if strings.Contains(r, ".work") {
+				t.Errorf("%s: deny rule names .work: %s", goos, r)
+			}
+		}
+	}
+}
+
+// withGOOS sets permissionsGOOS for the test.
+func withGOOS(t *testing.T, goos string) {
+	t.Helper()
+	saved := permissionsGOOS
+	t.Cleanup(func() { permissionsGOOS = saved })
+	permissionsGOOS = goos
+}
+
+func TestPermissionsSandboxDarwin(t *testing.T) {
+	withGOOS(t, "darwin")
+	cases := []struct{ work, home, want string }{
+		{"/home/u/w", "/home/u", "~/w/*/*/.work"},
+		{"/home/u/src/w", "/home/u/", "~/src/w/*/*/.work"},
+		{"/srv/w", "/home/u", "//srv/w/*/*/.work"},
+	}
+	for _, tc := range cases {
+		var out, errw bytes.Buffer
+		if err := printPermissions(&out, &errw, tc.work, tc.home); err != nil {
+			t.Fatal(err)
 		}
 		var doc struct {
-			Permissions permissionRules `json:"permissions"`
-			Sandbox     struct {
-				ExcludedCommands []string `json:"excludedCommands"`
+			Sandbox struct {
+				Filesystem struct {
+					AllowWrite []string `json:"allowWrite"`
+				} `json:"filesystem"`
 			} `json:"sandbox"`
 		}
 		if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
 			t.Fatal(err)
 		}
-		want := []string{"Edit(" + tc.want + "/**/.work/*.toml)", "Write(" + tc.want + "/**/.work/*.toml)"}
-		if !reflect.DeepEqual(doc.Permissions.Deny, want) {
-			t.Errorf("%s under %s: deny = %q, want %q", tc.work, tc.home, doc.Permissions.Deny, want)
+		if got := doc.Sandbox.Filesystem.AllowWrite; !reflect.DeepEqual(got, []string{tc.want}) {
+			t.Errorf("%s under %s: allowWrite = %q, want %q", tc.work, tc.home, got, tc.want)
 		}
-		if !reflect.DeepEqual(doc.Sandbox.ExcludedCommands, []string{"work"}) {
-			t.Errorf("%s: excludedCommands = %q, want [work]", tc.work, doc.Sandbox.ExcludedCommands)
+		if errw.Len() != 0 {
+			t.Errorf("darwin printed a note: %q", errw.String())
 		}
+	}
+}
+
+func TestPermissionsSandboxOtherOS(t *testing.T) {
+	withGOOS(t, "linux")
+	var out, errw bytes.Buffer
+	if err := printPermissions(&out, &errw, "/srv/w", "/home/u"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "sandbox") || strings.Contains(out.String(), "allowWrite") {
+		t.Errorf("sandbox emitted off macOS:\n%s", out.String())
+	}
+	want := "note: sandbox allowWrite globs need macOS; add //srv/w to sandbox.filesystem.allowWrite " +
+		"by hand if agents must write stub plans from other directories\n"
+	if errw.String() != want {
+		t.Errorf("note = %q\nwant %q", errw.String(), want)
 	}
 }
 
@@ -271,13 +311,33 @@ func TestPermissionsAskTerminalTyping(t *testing.T) {
 		"herdr pane send-keys p1 Enter",
 		"herdr agent prompt a1 'answer y'",
 		"herdr agent send-keys a1 y",
+		"herdr agent start a1",
+		"herdr --session s pane send-text p1 y",
+		"herdr -s s agent prompt a1 y",
 		"tmux send-keys -t 1 y Enter",
+		"tmux send -t 1 y",
+		"tmux -L x send-keys y",
+		"tmux paste-buffer -t 1",
+		"tmux list-panes",
 	} {
 		if d := decideLine(p, cmd); d != decideAsk {
 			t.Errorf("%q decides %s, want ask", cmd, d)
 		}
 	}
-	for _, cmd := range []string{"herdr pane list", "tmux list-panes"} {
+	if !slices.Contains(p.Ask, "Bash(tmux *)") || slices.Contains(p.Ask, "Bash(tmux send-keys *)") {
+		t.Errorf("tmux rules = %q", p.Ask)
+	}
+	for _, cmd := range []string{
+		"herdr pane read p1",
+		"herdr pane list",
+		"herdr pane layout",
+		"herdr pane current",
+		"herdr pane wait-output p1 done",
+		"herdr agent list",
+		"herdr agent get a1",
+		"herdr agent read a1",
+		"herdr agent wait a1",
+	} {
 		if d := decide(p, cmd); d != decideNone {
 			t.Errorf("%q decides %s, want none", cmd, d)
 		}

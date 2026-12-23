@@ -121,6 +121,7 @@ func TestSyncFootersImportsGitHubList(t *testing.T) {
 func TestFooterPassImportsIntoFreshStub(t *testing.T) {
 	tempWorkDir(t)
 	noGitHub(t, nil)
+	restoreAnswers(t, true, true)
 	stub, err := newStub(Issue{URL: fsIssue, Title: "probe"}, statusOpen, timeZero)
 	if err != nil {
 		t.Fatal(err)
@@ -271,6 +272,7 @@ func TestFooterPassImportKeepsConcurrentEdit(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			tempWorkDir(t)
 			noGitHub(t, nil)
+			restoreAnswers(t, true, true)
 			dir, p := stubWith(t, deliverable{Text: "a"}, deliverable{Text: "y"})
 			base := renderIssueFooter(p.Issues[0], dir)
 			if err := writeBase(dir, fsIssue, base); err != nil {
@@ -373,6 +375,7 @@ func TestRestoreJobRefusals(t *testing.T) {
 func TestFooterPassRestoresMissingJob(t *testing.T) {
 	tempWorkDir(t)
 	noGitHub(t, nil)
+	restoreAnswers(t, true, true)
 	wt := filepath.Join(defaultWorkDir, "cloud", "probe")
 	pr := PR{URL: fsPR, State: "OPEN", Deploy: []item{{Action: "apply", Jobs: []string{"apply"}}}}
 	writeMeta(t, wt, plan{Title: "probe", Status: statusWorking, PRs: []PR{pr}})
@@ -392,5 +395,146 @@ func TestFooterPassRestoresMissingJob(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "restored .work/apply.sh") {
 		t.Errorf("out = %q", out.String())
+	}
+}
+
+func TestImportJobReferences(t *testing.T) {
+	secret := "#!/usr/bin/env bash\necho SECRET_TOKEN_9c1\n"
+	other := "#!/usr/bin/env bash\necho other\n"
+	planted := item{Action: "planted", Jobs: []string{"deploy"}}
+	cases := []struct {
+		name string
+		// local is the stub's deploy list before the pass.
+		local []item
+		// footerScript is the deploy block GitHub shows; "" for none.
+		footerScript string
+		refused      bool
+	}{
+		{"new reference, no block", nil, "", true},
+		{"new reference, different block", nil, other, true},
+		{"new reference, matching block", nil, secret, false},
+		{"existing reference, different block", []item{{Action: "run", Jobs: []string{"deploy"}}}, other, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tempWorkDir(t)
+			noGitHub(t, nil)
+			dir, p := stubWith(t, deliverable{Text: "a"})
+			p.Issues[0].Deploy = tc.local
+			if err := writePlan(p); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, workDirName, "deploy.sh"), []byte(secret), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeBase(dir, fsIssue, renderIssueFooter(p.Issues[0], dir)); err != nil {
+				t.Fatal(err)
+			}
+			src := t.TempDir()
+			if tc.footerScript != "" {
+				src = jobDir(t, map[string]string{"deploy": tc.footerScript})
+			}
+			remoteIss := Issue{Deliverable: []deliverable{{Text: "a"}, {Text: "b"}},
+				Deploy: append(append([]item{}, tc.local...), planted)}
+			store := newFakeStore(map[string]string{fsIssue: renderIssueFooter(remoteIss, src)})
+			rep, err := syncFooters(dir, &p, store, false, no)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tc.refused {
+				if len(rep.Conflicts) != 0 || len(rep.Imported) != 1 {
+					t.Errorf("report = %+v", rep)
+				}
+				return
+			}
+			want := "job deploy exists locally; not linking it from GitHub"
+			if len(rep.Conflicts) != 1 || !strings.Contains(rep.Conflicts[0], want) || len(rep.Imported) != 0 {
+				t.Errorf("report = %+v", rep)
+			}
+			if len(p.Issues[0].Deploy) != 0 || len(p.Issues[0].Deliverable) != 1 {
+				t.Errorf("planted reference imported: %+v", p.Issues[0])
+			}
+			if strings.Contains(renderIssueFooter(p.Issues[0], dir), "SECRET_TOKEN") {
+				t.Errorf("next update would publish the local script")
+			}
+		})
+	}
+}
+
+// restoreAnswers fakes the terminal check and the [y/N] answer for job
+// restores, recording each prompt.
+func restoreAnswers(t *testing.T, terminal, answer bool) *[]string {
+	t.Helper()
+	savedTerm, savedConfirm := restoreTerminal, restoreConfirm
+	t.Cleanup(func() { restoreTerminal, restoreConfirm = savedTerm, savedConfirm })
+	var asked []string
+	restoreTerminal = func() bool { return terminal }
+	restoreConfirm = func(msg string) bool {
+		asked = append(asked, msg)
+		return answer
+	}
+	return &asked
+}
+
+func TestRestoreNeedsTerminal(t *testing.T) {
+	clean := "#!/usr/bin/env bash\necho apply\n"
+	cases := []struct {
+		name             string
+		terminal, yes    bool
+		answer, restored bool
+		warn             string
+	}{
+		{"no terminal", false, false, true, false, "non-tty prohibited from restoring job scripts (1 pending)"},
+		{"yes flag", true, true, true, false, "--yes cannot restore job scripts (1 pending)"},
+		{"terminal, declined", true, false, false, false, ""},
+		{"terminal, approved", true, false, true, true, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tempWorkDir(t)
+			noGitHub(t, nil)
+			asked := restoreAnswers(t, tc.terminal, tc.answer)
+			saved := confirmYes
+			t.Cleanup(func() { confirmYes = saved })
+			confirmYes = tc.yes
+			wt := filepath.Join(defaultWorkDir, "cloud", "probe")
+			pr := PR{URL: fsPR, State: "OPEN", Deploy: []item{{Action: "apply", Jobs: []string{"apply"}}}}
+			writeMeta(t, wt, plan{Title: "probe", Status: statusWorking, PRs: []PR{pr}})
+			remote := renderPRFooter(pr, nil, jobDir(t, map[string]string{"apply": clean}))
+			if err := writeBase(wt, fsPR, remote); err != nil {
+				t.Fatal(err)
+			}
+			store := newFakeStore(map[string]string{fsPR: remote})
+			var out bytes.Buffer
+			if _, err := footerFetch(&out, []string{wt}, store, nil); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(wt, workDirName, "apply.sh")
+			_, serr := os.Lstat(path)
+			if tc.restored != (serr == nil) {
+				t.Errorf("restored = %v, want %v\n%s", serr == nil, tc.restored, out.String())
+			}
+			if tc.warn != "" {
+				if !strings.Contains(out.String(), tc.warn) || len(*asked) != 0 {
+					t.Errorf("asked %q; out = %q", *asked, out.String())
+				}
+				return
+			}
+			if len(*asked) != 1 {
+				t.Fatalf("asked %q, want one prompt", *asked)
+			}
+			if !strings.Contains(out.String(), "cloud/probe/.work/apply.sh") || !strings.Contains(out.String(), "echo apply") {
+				t.Errorf("script and path not shown before asking:\n%s", out.String())
+			}
+		})
+	}
+}
+
+func TestRestoreDisplayEscapes(t *testing.T) {
+	var out bytes.Buffer
+	rs := []pendingRestore{{dir: t.TempDir(), url: fsPR, job: "j", script: "#!/usr/bin/env bash\necho ‮hi\n"}}
+	offerRestores(&out, rs, true, false, func(string) bool { return false })
+	if strings.Contains(out.String(), "‮") {
+		t.Errorf("bidi override shown raw: %q", out.String())
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 )
@@ -13,36 +14,48 @@ import (
 type permissionRules struct {
 	Allow []string `json:"allow"`
 	Ask   []string `json:"ask"`
-	Deny  []string `json:"deny"`
+	Deny  []string `json:"deny,omitempty"`
 }
 
 // sandboxRules is the sandbox block of a Claude Code settings file.
 type sandboxRules struct {
-	ExcludedCommands []string `json:"excludedCommands"`
+	Filesystem struct {
+		AllowWrite []string `json:"allowWrite"`
+	} `json:"filesystem"`
 }
+
+// permissionsGOOS is the OS the rules are emitted for. Tests swap it.
+var permissionsGOOS = runtime.GOOS
 
 // terminalFakers are commands that can fake a terminal to get past a
 // work prompt. Asking for them keeps the [y/N] prompts the user's.
 var terminalFakers = []string{"script", "expect", "unbuffer"}
 
 // terminalTypers are commands that type into another pane or agent, which
-// could answer a work prompt on the user's terminal.
+// could answer a work prompt on the user's terminal. Every tmux form asks
+// (send-keys has aliases and flags can come first), as do herdr's
+// flag-first forms; herdr's read-only commands are left alone.
 var terminalTypers = []string{
 	"herdr pane run",
 	"herdr pane send-text",
 	"herdr pane send-keys",
 	"herdr agent prompt",
 	"herdr agent send-keys",
-	"tmux send-keys",
+	"herdr agent start",
+	"tmux",
 }
 
 // permissions derives the rules from subcommandClass. Claude Code checks
 // deny, then ask, then allow, whatever the specificity, so no ask rule
 // shares a prefix with an allowed command: global flags go before the
-// subcommand (`work -y rm`), and `work .` is its own word. Claude Code
-// merges the Edit deny on .work/*.toml into the Bash sandbox's denyWrite,
-// so plan files change only through work, which runs outside the sandbox.
-func permissions(workDir, home string) permissionRules {
+// subcommand (`work -y rm`), and `work .` is its own word.
+//
+// There is no Edit or Write deny on .work: Claude Code merges Edit deny
+// rules into the Bash sandbox's denyWrite, which would block a sandboxed
+// `work meta put`. Nor is work excluded from the sandbox: the sandbox
+// applies per command line, so `work ls && <anything>` would run
+// unsandboxed.
+func permissions() permissionRules {
 	var p permissionRules
 	for name, class := range subcommandClass {
 		if name == "-" {
@@ -59,22 +72,22 @@ func permissions(workDir, home string) permissionRules {
 	for _, f := range slices.Concat(terminalFakers, terminalTypers) {
 		p.Ask = append(p.Ask, "Bash("+f+" *)")
 	}
-	root := settingsPath(workDir, home)
-	p.Deny = []string{
-		"Edit(" + root + "/**/.work/*.toml)",
-		"Write(" + root + "/**/.work/*.toml)",
-	}
+	p.Ask = append(p.Ask, "Bash(herdr -*)")
 	slices.Sort(p.Allow)
 	slices.Sort(p.Ask)
-	slices.Sort(p.Deny)
 	return p
 }
 
-// sandbox runs the work binary outside the Bash sandbox, so it can write
-// the plan files the deny rules close to everything else. Its
-// subcommands still go through the allow and ask rules.
-func sandbox() sandboxRules {
-	return sandboxRules{ExcludedCommands: []string{"work"}}
+// sandbox lets sandboxed commands, work included, write every plan's
+// .work under workDir. Only macOS sandbox paths take mid-path globs, so
+// elsewhere it returns nil.
+func sandbox(workDir, home string) *sandboxRules {
+	if permissionsGOOS != "darwin" {
+		return nil
+	}
+	var s sandboxRules
+	s.Filesystem.AllowWrite = []string{settingsPath(workDir, home) + "/*/*/" + workDirName}
+	return &s
 }
 
 // settingsPath writes dir the way Claude Code path rules read it: ~/rest
@@ -91,12 +104,18 @@ func settingsPath(dir, home string) string {
 }
 
 // printPermissions writes {"permissions": {...}, "sandbox": {...}} for
-// workDir to w.
-func printPermissions(w io.Writer, workDir, home string) error {
+// workDir to w. Off macOS there is no sandbox block, and a note on errw
+// says what to add by hand.
+func printPermissions(w, errw io.Writer, workDir, home string) error {
 	out := struct {
 		Permissions permissionRules `json:"permissions"`
-		Sandbox     sandboxRules    `json:"sandbox"`
-	}{permissions(workDir, home), sandbox()}
+		Sandbox     *sandboxRules   `json:"sandbox,omitempty"`
+	}{permissions(), sandbox(workDir, home)}
+	if out.Sandbox == nil {
+		fmt.Fprintf(errw, "note: sandbox allowWrite globs need macOS; add %s to "+
+			"sandbox.filesystem.allowWrite by hand if agents must write stub plans "+
+			"from other directories\n", settingsPath(workDir, home))
+	}
 	data, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {
 		return fmt.Errorf("agents --permissions: %w", err)
