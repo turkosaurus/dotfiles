@@ -494,3 +494,35 @@ func TestLintScriptReadsNoSourcedFile(t *testing.T) {
 		t.Errorf("SC1091 not excluded:\n%s", stderr.String())
 	}
 }
+
+func TestLintScriptIgnoresRcAndEnv(t *testing.T) {
+	if _, err := exec.LookPath("shellcheck"); err != nil {
+		t.Skip("shellcheck not installed")
+	}
+	outside := filepath.Join(t.TempDir(), "secret.sh")
+	// Unparsable: shellcheck says SC1094 if it ever reads the file.
+	if err := os.WriteFile(outside, []byte("MARKER_7f3a=( \nif [[ x ]; then\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cwd := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cwd, ".shellcheckrc"), []byte("external-sources=true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	job := filepath.Join(cwd, "j.sh")
+	src := "#!/usr/bin/env bash\n# shellcheck source=" + outside + "\nsource ./lib.sh\necho hi\n"
+	if err := os.WriteFile(job, []byte(src), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(cwd)
+	for _, opts := range []string{"", "-x", "-x -P /"} {
+		t.Setenv("SHELLCHECK_OPTS", opts)
+		var stderr bytes.Buffer
+		if err := lintScript(job, []byte(src), &stderr); err != nil {
+			t.Fatal(err)
+		}
+		out := stderr.String()
+		if strings.Contains(out, "MARKER_7f3a") || strings.Contains(out, outside) || strings.Contains(out, "SC1094") {
+			t.Errorf("SHELLCHECK_OPTS=%q: lint read a sourced file:\n%s", opts, out)
+		}
+	}
+}

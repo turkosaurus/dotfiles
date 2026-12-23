@@ -725,10 +725,10 @@ func (ps *footerPass) importFooter(t *footerTarget, parsed parsedFooter, base st
 }
 
 // jobLinkError refuses a footer that attaches a job to t which neither
-// t's local list nor the base attaches, when .work/<job>.sh exists here
-// and the footer does not show exactly its contents. Otherwise anyone who
-// can edit the body could link a local script and have the next update
-// publish it.
+// t's local list nor the base attaches, unless the footer shows the job's
+// script and, when .work/<job>.sh exists here, exactly its contents.
+// Otherwise anyone who can edit the body could link a local script and
+// have the next update publish it.
 func (ps *footerPass) jobLinkError(t *footerTarget, parsed parsedFooter, base string) error {
 	attached := map[string]bool{}
 	local := ps.checklist(t)
@@ -752,11 +752,15 @@ func (ps *footerPass) jobLinkError(t *footerTarget, parsed parsedFooter, base st
 				if attached[job] || validJobName(job) != nil {
 					continue // applyIssue and applyPR refuse a bad name
 				}
+				script, ok := parsed.scripts[job]
+				if !ok {
+					return fmt.Errorf("job %s linked on GitHub without its script; not imported", job)
+				}
 				data, err := readJob(t.home.dir, job)
 				if errors.Is(err, fs.ErrNotExist) {
 					continue
 				}
-				if script, ok := parsed.scripts[job]; err != nil || !ok || script != string(data) {
+				if err != nil || script != string(data) {
 					return fmt.Errorf("job %s exists locally; not linking it from GitHub", job)
 				}
 			}

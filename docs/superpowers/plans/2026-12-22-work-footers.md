@@ -154,3 +154,26 @@ Decided with the user after Tasks 1–5. Supersedes the ownership rule in Task 4
 - A worktree that still has only a `plan.toml` is reported by `work list`/`work validate` as `unmigrated: run the one-shot migrate` and is otherwise ignored, never read or written.
 
 Tests: worktree issue checklist refused by `meta put`; the one-time fold (stub created, union, worktree cleared, trash copy); footer sync never reads an issue from a worktree; `work status` shows stub checklist; `edit --issue` path; lost-edit (plan modified between read and write keeps the modification); `work sync` makes zero `SetBody` calls and never calls confirm even on a terminal; `work push` refuses without a terminal and ignores `-y`; zero GitHub calls for a plan with no checklists and no base; concurrent collection produces the same report as sequential; legacy `plan.toml` worktree reported and untouched; no code path opens anything under the tasks dir.
+
+### Task 7: Rebuild from GitHub, structure import, and remaining gaps
+
+Approved by the user after Task 6.
+
+**Structure import.** Parse a footer back into checklist items: per section, item text, done, confirmation (from its `[^work-N]` footnote), and job names (from each code block's `# <job>` first line). `mergeChecks` gains structure handling:
+- No base, local list empty, remote footer present: import the remote list in full (pull), then write the base.
+- Base present, remote shape changed, local shape equals the base shape: import the remote list (new items, rewording, removals, confirmations, job names), keeping local `done` only where the remote has no opinion; then write the base.
+- Base present, local shape changed, remote shape equals the base: push local (as now).
+- Both changed: conflict (as now).
+Imports go into stubs for issues and into the plan holding the PR for PRs, through the same re-read-before-write path as pulled ticks.
+
+**First read and fast path.** A target with no base is read once, even with an empty local list, so a fresh stub imports its footer. When GitHub has no footer either, write an empty base marker so the next sync can skip it with zero calls. The fast path becomes: skip when the local list is empty and the base exists and is empty.
+
+**Restore jobs.** When an imported or existing item names a job whose `.work/<job>.sh` is missing, recreate it from the footer's code block: valid job name, content passes `checkSource` and has no footer markers, starts with `#!/usr/bin/env bash`, written with `O_EXCL` as a regular file with mode 0755, never over an existing path or symlink. Print `restored .work/<job>.sh from the footer; review with work run -n <job>`. A block that fails any check is reported and not written.
+
+**Open PRs without worktrees.** `work sync -a` ends by listing the user's open authored PRs (one GraphQL call through a swappable function) whose URL is in no plan, as ready-to-run `work new <pr-url>` lines. It never creates them.
+
+**Terminal typing in emitted rules.** `work agents --permissions` adds ask rules for `herdr pane run`, `herdr pane send-text`, `herdr pane send-keys`, `herdr agent prompt`, `herdr agent send-keys`, and `tmux send-keys`.
+
+**Auto-close gate test.** Extract the auto-close loop so a test can drive it with fake results and a fake terminal check: without a terminal no worktree is removed and the warning names the count; with one, removal runs.
+
+**`work run` reads jobs without following symlinks.** `runRun` reads the script through `readJob` (or the same `O_NOFOLLOW` plus regular-file check), so a symlinked job is refused before display.

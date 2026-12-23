@@ -402,18 +402,30 @@ func TestImportJobReferences(t *testing.T) {
 	secret := "#!/usr/bin/env bash\necho SECRET_TOKEN_9c1\n"
 	other := "#!/usr/bin/env bash\necho other\n"
 	planted := item{Action: "planted", Jobs: []string{"deploy"}}
+	existing := []item{{Action: "run", Jobs: []string{"deploy"}}}
+	const (
+		noScript = "job deploy linked on GitHub without its script; not imported"
+		differs  = "job deploy exists locally; not linking it from GitHub"
+	)
 	cases := []struct {
 		name string
 		// local is the stub's deploy list before the pass.
 		local []item
+		// localFile writes .work/deploy.sh holding secret.
+		localFile bool
 		// footerScript is the deploy block GitHub shows; "" for none.
 		footerScript string
-		refused      bool
+		// refused is the conflict expected; "" when the import is kept.
+		refused string
+		restore bool
 	}{
-		{"new reference, no block", nil, "", true},
-		{"new reference, different block", nil, other, true},
-		{"new reference, matching block", nil, secret, false},
-		{"existing reference, different block", []item{{Action: "run", Jobs: []string{"deploy"}}}, other, false},
+		{"new reference, no block, local file", nil, true, "", noScript, false},
+		{"new reference, no block, no local file", nil, false, "", noScript, false},
+		{"new reference, different block", nil, true, other, differs, false},
+		{"new reference, matching block", nil, true, secret, "", false},
+		{"new reference, block, no local file", nil, false, other, "", true},
+		{"existing reference, different block", existing, true, other, "", false},
+		{"existing reference, no block", existing, false, "", "", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -424,10 +436,13 @@ func TestImportJobReferences(t *testing.T) {
 			if err := writePlan(p); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(dir, workDirName, "deploy.sh"), []byte(secret), 0o755); err != nil {
-				t.Fatal(err)
+			if tc.localFile {
+				if err := os.WriteFile(filepath.Join(dir, workDirName, "deploy.sh"), []byte(secret), 0o755); err != nil {
+					t.Fatal(err)
+				}
 			}
-			if err := writeBase(dir, fsIssue, renderIssueFooter(p.Issues[0], dir)); err != nil {
+			base := renderIssueFooter(p.Issues[0], dir)
+			if err := writeBase(dir, fsIssue, base); err != nil {
 				t.Fatal(err)
 			}
 			src := t.TempDir()
@@ -437,24 +452,33 @@ func TestImportJobReferences(t *testing.T) {
 			remoteIss := Issue{Deliverable: []deliverable{{Text: "a"}, {Text: "b"}},
 				Deploy: append(append([]item{}, tc.local...), planted)}
 			store := newFakeStore(map[string]string{fsIssue: renderIssueFooter(remoteIss, src)})
-			rep, err := syncFooters(dir, &p, store, false, no)
+			var rep footerReport
+			if _, err := collectFooters([]string{dir}, store, nil, &rep); err != nil {
+				t.Fatal(err)
+			}
+			back, err := readPlan(metaPath(dir))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !tc.refused {
+			if tc.refused == "" {
 				if len(rep.Conflicts) != 0 || len(rep.Imported) != 1 {
 					t.Errorf("report = %+v", rep)
 				}
+				if got := len(rep.restores) == 1; got != tc.restore {
+					t.Errorf("restore offered = %v, want %v (%+v)", got, tc.restore, rep.restores)
+				}
 				return
 			}
-			want := "job deploy exists locally; not linking it from GitHub"
-			if len(rep.Conflicts) != 1 || !strings.Contains(rep.Conflicts[0], want) || len(rep.Imported) != 0 {
+			if len(rep.Conflicts) != 1 || !strings.Contains(rep.Conflicts[0], tc.refused) || len(rep.Imported) != 0 {
 				t.Errorf("report = %+v", rep)
 			}
-			if len(p.Issues[0].Deploy) != 0 || len(p.Issues[0].Deliverable) != 1 {
-				t.Errorf("planted reference imported: %+v", p.Issues[0])
+			if len(back.Issues[0].Deploy) != len(tc.local) || len(back.Issues[0].Deliverable) != 1 {
+				t.Errorf("planted reference imported: %+v", back.Issues[0])
 			}
-			if strings.Contains(renderIssueFooter(p.Issues[0], dir), "SECRET_TOKEN") {
+			if got, _ := baseState(dir, fsIssue); got != base || len(rep.restores) != 0 || len(store.sets) != 0 {
+				t.Errorf("refusal wrote: base changed=%v restores=%v sets=%v", got != base, rep.restores, store.sets)
+			}
+			if strings.Contains(renderIssueFooter(back.Issues[0], dir), "SECRET_TOKEN") {
 				t.Errorf("next update would publish the local script")
 			}
 		})

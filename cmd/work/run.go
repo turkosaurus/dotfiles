@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -446,8 +447,13 @@ func lintScript(script string, src []byte, stderr io.Writer) error {
 	}
 	// No -x: a source= directive in the script could name any file, and
 	// shellcheck's findings on it would leak what it holds. SC1091 is the
-	// "not following" notice that leaves behind.
-	cmd := exec.Command("shellcheck", "-s", "bash", "-e", "SC1091", "-")
+	// "not following" notice that leaves behind. --norc and dropping
+	// SHELLCHECK_OPTS keep a planted .shellcheckrc or the environment from
+	// turning following back on.
+	cmd := exec.Command("shellcheck", "--norc", "-s", "bash", "-e", "SC1091", "-")
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		return strings.HasPrefix(kv, "SHELLCHECK_OPTS=")
+	})
 	cmd.Stdin = bytes.NewReader(src)
 	out, err = cmd.CombinedOutput()
 	// Findings exit non-zero; only a failure to run is worth noting.
