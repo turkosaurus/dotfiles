@@ -1,0 +1,18 @@
+stale_after = ""
+
+[path]
+source = "/Users/scrubjay/dotfiles/cmd/work"
+worktrees = ""
+repos = ""
+
+[sprint]
+project_url = "https://github.com/orgs/getlantern/projects/127"
+assignees = ["@me"]
+
+[sprint.status_fields]
+open = ["In Sprint"]
+waiting = ["In Review"]
+working = ["In Progress"]
+
+[source]
+path = ""
