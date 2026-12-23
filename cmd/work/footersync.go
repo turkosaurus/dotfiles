@@ -286,6 +286,22 @@ type footerHome struct {
 	// restores holds, per URL, the footer scripts for jobs to restore
 	// once the plan is saved.
 	restores map[string]map[string]string
+	// links holds, per URL, how to undo an import that newly linked jobs
+	// whose scripts are not restored yet.
+	links map[string]*linkUndo
+}
+
+// linkUndo puts back an entry's checklist and base from before an import
+// that newly linked jobs, for when their scripts are not restored: the
+// link must not outlive a missing script, and with the old list and base
+// back the next sync imports and offers the restore again.
+type linkUndo struct {
+	dir, url string
+	jobs     []string  // newly linked, script missing
+	pre      checklist // the entry's checklist before the import
+	imported string    // layout of the imported checklist
+	base     string    // base before the import
+	hadBase  bool
 }
 
 // planEdits are the only changes a footer pass makes to a plan: ticks
@@ -320,6 +336,11 @@ func (c checklist) layout() string {
 		b.WriteString("--\n")
 	}
 	return b.String()
+}
+
+// clone copies the checklist so later edits to the original leave it be.
+func (c checklist) clone() checklist {
+	return checklist{slices.Clone(c.deliverable), slices.Clone(c.change), slices.Clone(c.deploy)}
 }
 
 // checks returns the checked state of every item in the checklist.
@@ -504,7 +525,7 @@ func (ps *footerPass) loadHomes(dirs []string) {
 			return nil
 		}
 		h := &footerHome{dir: dir, plan: p, bases: map[string]string{}, loaded: map[string]string{},
-			restores: map[string]map[string]string{}}
+			restores: map[string]map[string]string{}, links: map[string]*linkUndo{}}
 		for _, iss := range p.Issues {
 			h.loaded[iss.URL] = issueChecklist(iss).layout()
 		}
@@ -654,8 +675,10 @@ func (ps *footerPass) sync(t *footerTarget) (pendingPush, bool) {
 		return pendingPush{}, false
 	}
 	parsed := parseFooter(remote)
+	var fresh []string
+	pre := ps.checklist(t).clone()
 	if r.Import {
-		if err := ps.importFooter(t, parsed, base); err != nil {
+		if fresh, err = ps.importFooter(t, parsed, base); err != nil {
 			rep.Conflicts = append(rep.Conflicts, fmt.Sprintf("%s: cannot import footer: %v", t.url, err))
 			return pendingPush{}, false
 		}
@@ -668,6 +691,11 @@ func (ps *footerPass) sync(t *footerTarget) (pendingPush, bool) {
 	if r.Import {
 		list := ps.checklist(t)
 		h.edits.importList(t.url, h.loaded[t.url], list)
+		if len(fresh) > 0 {
+			prev, had := baseState(h.dir, t.url)
+			h.links[t.url] = &linkUndo{dir: h.dir, url: t.url, jobs: fresh, pre: pre,
+				imported: list.layout(), base: prev, hadBase: had}
+		}
 		rep.Imported = append(rep.Imported, fmt.Sprintf("%s (%d items)", t.url,
 			len(list.deliverable)+len(list.change)+len(list.deploy)))
 	}
@@ -703,33 +731,38 @@ func (ps *footerPass) checklist(t *footerTarget) checklist {
 
 // importFooter replaces t's checklist with the one parsed from GitHub,
 // or changes nothing and returns why it cannot.
-func (ps *footerPass) importFooter(t *footerTarget, parsed parsedFooter, base string) error {
+// It returns the jobs newly linked whose scripts must still be restored.
+func (ps *footerPass) importFooter(t *footerTarget, parsed parsedFooter, base string) ([]string, error) {
 	h := t.home
-	if err := ps.jobLinkError(t, parsed, base); err != nil {
-		return err
+	fresh, err := ps.jobLinks(t, parsed, base)
+	if err != nil {
+		return nil, err
 	}
 	if t.issue >= 0 {
 		iss := h.plan.Issues[t.issue]
 		if err := parsed.applyIssue(&iss); err != nil {
-			return err
+			return nil, err
 		}
 		h.plan.Issues[t.issue] = iss
-		return nil
+		return fresh, nil
 	}
 	pr := h.plan.PRs[t.pr]
 	if err := parsed.applyPR(&pr); err != nil {
-		return err
+		return nil, err
 	}
 	h.plan.PRs[t.pr] = pr
-	return nil
+	return fresh, nil
 }
 
-// jobLinkError refuses a footer that attaches a job to t which neither
+// jobLinks refuses a footer that attaches a job to t which neither
 // t's local list nor the base attaches, unless the footer shows the job's
 // script and, when .work/<job>.sh exists here, exactly its contents.
 // Otherwise anyone who can edit the body could link a local script and
 // have the next update publish it.
-func (ps *footerPass) jobLinkError(t *footerTarget, parsed parsedFooter, base string) error {
+//
+// It returns the jobs it newly links whose script is missing here: each
+// script passed restoreCheck, and the link holds only once it is restored.
+func (ps *footerPass) jobLinks(t *footerTarget, parsed parsedFooter, base string) ([]string, error) {
 	attached := map[string]bool{}
 	local := ps.checklist(t)
 	for _, items := range [][]item{local.change, local.deploy} {
@@ -746,6 +779,7 @@ func (ps *footerPass) jobLinkError(t *footerTarget, parsed parsedFooter, base st
 			}
 		}
 	}
+	var fresh []string
 	for _, s := range parsed.sections {
 		for _, it := range s.items {
 			for _, job := range it.jobs {
@@ -754,19 +788,25 @@ func (ps *footerPass) jobLinkError(t *footerTarget, parsed parsedFooter, base st
 				}
 				script, ok := parsed.scripts[job]
 				if !ok {
-					return fmt.Errorf("job %s linked on GitHub without its script; not imported", job)
+					return nil, fmt.Errorf("job %s linked on GitHub without its script; not imported", job)
 				}
 				data, err := readJob(t.home.dir, job)
 				if errors.Is(err, fs.ErrNotExist) {
+					if err := restoreCheck(t.home.dir, job, script); err != nil {
+						return nil, fmt.Errorf("job %s: footer script cannot be restored: %w", job, err)
+					}
+					if !slices.Contains(fresh, job) {
+						fresh = append(fresh, job)
+					}
 					continue
 				}
 				if err != nil || script != string(data) {
-					return fmt.Errorf("job %s exists locally; not linking it from GitHub", job)
+					return nil, fmt.Errorf("job %s exists locally; not linking it from GitHub", job)
 				}
 			}
 		}
 	}
-	return nil
+	return fresh, nil
 }
 
 // queueRestores records, for after the pass saves, the scripts GitHub's
@@ -804,6 +844,7 @@ func missingJobs(dir string, list checklist) []string {
 // the user's approval.
 type pendingRestore struct {
 	dir, url, job, script string
+	undo                  *linkUndo // set when the import newly linked job
 }
 
 // pendingRestores lists, from the queued footer scripts, each missing job
@@ -832,7 +873,11 @@ func (h *footerHome) pendingRestores(rep *footerReport) []pendingRestore {
 		}
 		for _, job := range missingJobs(h.dir, list) {
 			if script, ok := h.restores[url][job]; ok {
-				out = append(out, pendingRestore{dir: h.dir, url: url, job: job, script: script})
+				var undo *linkUndo
+				if u := h.links[url]; u != nil && slices.Contains(u.jobs, job) {
+					undo = u
+				}
+				out = append(out, pendingRestore{dir: h.dir, url: url, job: job, script: script, undo: undo})
 			}
 		}
 	}
@@ -851,12 +896,14 @@ var (
 // shown in full with its path and asked about on its own. Without a
 // terminal, or under --yes, it warns and writes nothing. A script that
 // fails a check is reported and never offered.
-func offerRestores(w io.Writer, rs []pendingRestore, terminal, yes bool, confirm func(string) bool) {
+// It returns the restores left undone, for undoLinks.
+func offerRestores(w io.Writer, rs []pendingRestore, terminal, yes bool, confirm func(string) bool) []pendingRestore {
 	var rep footerReport
-	var ok []pendingRestore
+	var ok, left []pendingRestore
 	for _, r := range rs {
 		if err := restoreCheck(r.dir, r.job, r.script); err != nil {
 			rep.Notes = append(rep.Notes, fmt.Sprintf("%s: job %s not restored: %v", r.url, r.job, err))
+			left = append(left, r)
 			continue
 		}
 		ok = append(ok, r)
@@ -866,18 +913,22 @@ func offerRestores(w io.Writer, rs []pendingRestore, terminal, yes bool, confirm
 	case len(ok) == 0:
 	case !terminal:
 		warn.Printfln("non-tty prohibited from restoring job scripts (%d pending)", len(ok))
+		left = append(left, ok...)
 	case yes:
 		warn.Printfln("--yes cannot restore job scripts (%d pending)", len(ok))
+		left = append(left, ok...)
 	default:
 		for _, r := range ok {
 			path := filepath.Join(relPath(r.dir), workDirName, r.job+".sh")
 			fmt.Fprint(w, escapeUnsafe(fmt.Sprintf("%s, from the footer of %s:\n%s", path, r.url, r.script)))
 			if !confirm("restore " + escapeUnsafe(path) + "?") {
 				rep.Notes = append(rep.Notes, fmt.Sprintf("%s: job %s not restored: declined", r.url, r.job))
+				left = append(left, r)
 				continue
 			}
 			if err := restoreJob(r.dir, r.job, r.script); err != nil {
 				rep.Notes = append(rep.Notes, fmt.Sprintf("%s: job %s not restored: %v", r.url, r.job, err))
+				left = append(left, r)
 				continue
 			}
 			rep.Restored = append(rep.Restored, fmt.Sprintf(
@@ -886,6 +937,74 @@ func offerRestores(w io.Writer, rs []pendingRestore, terminal, yes bool, confirm
 		}
 	}
 	printFooterReport(w, rep)
+	return left
+}
+
+// undoLinks undoes each import that newly linked a job left unrestored:
+// the entry gets back its checklist from before the import and the URL
+// its earlier base. An entry edited since the pass saved it is left as
+// is and reported.
+func undoLinks(w io.Writer, left []pendingRestore) error {
+	var rep footerReport
+	done := map[*linkUndo]bool{}
+	for _, r := range left {
+		u := r.undo
+		if u == nil || done[u] {
+			continue
+		}
+		done[u] = true
+		p, err := readPlan(metaPath(u.dir))
+		if err != nil {
+			return fmt.Errorf("undo import %s: %w", u.url, err)
+		}
+		if !u.revert(&p) {
+			rep.Aborted = append(rep.Aborted, u.url+": checklist edited since import; job links kept")
+			continue
+		}
+		if err := writePlan(p); err != nil {
+			return fmt.Errorf("undo import %s: %w", u.url, err)
+		}
+		if u.hadBase {
+			err = writeBase(u.dir, u.url, u.base)
+		} else if err = os.Remove(basePath(u.dir, u.url)); errors.Is(err, fs.ErrNotExist) {
+			err = nil
+		}
+		if err != nil {
+			return fmt.Errorf("undo import %s: %w", u.url, err)
+		}
+		rep.Notes = append(rep.Notes, fmt.Sprintf("%s: import undone until job %s is restored; run work sync on a terminal",
+			u.url, strings.Join(u.jobs, ", ")))
+	}
+	printFooterReport(w, rep)
+	return nil
+}
+
+// revert puts u's pre-import checklist back into p when the entry still
+// holds the imported list, and reports whether it did.
+func (u *linkUndo) revert(p *plan) bool {
+	for i := range p.Issues {
+		iss := &p.Issues[i]
+		if iss.URL != u.url {
+			continue
+		}
+		if issueChecklist(*iss).layout() != u.imported {
+			return false
+		}
+		iss.Deliverable, iss.Change, iss.Deploy = u.pre.deliverable, u.pre.change, u.pre.deploy
+		return true
+	}
+	for i := range p.PRs {
+		pr := &p.PRs[i]
+		if pr.URL != u.url {
+			continue
+		}
+		if prChecklist(*pr).layout() != u.imported {
+			return false
+		}
+		pr.Change, pr.Deploy = u.pre.change, u.pre.deploy
+		return true
+	}
+	return false
 }
 
 // restoreCheck reports why script may not be restored as job: the name
@@ -1092,6 +1211,7 @@ func (h *footerHome) save() ([]string, error) {
 	for _, url := range skipped {
 		delete(h.bases, url)
 		delete(h.restores, url)
+		delete(h.links, url)
 	}
 	for url, footer := range h.bases {
 		if err := writeBase(h.dir, url, footer); err != nil {
@@ -1341,7 +1461,10 @@ func footerFetch(w io.Writer, dirs []string, store bodyStore, fetched map[string
 	}
 	pushes, err := collectFooters(dirs, store, fetched, &rep)
 	printFooterReport(w, rep)
-	offerRestores(w, rep.restores, restoreTerminal(), confirmYes, restoreConfirm)
+	left := offerRestores(w, rep.restores, restoreTerminal(), confirmYes, restoreConfirm)
+	if uerr := undoLinks(w, left); uerr != nil && err == nil {
+		err = uerr
+	}
 	if err != nil {
 		return nil, fmt.Errorf("footers: %w", err)
 	}

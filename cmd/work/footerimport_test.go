@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -560,5 +561,103 @@ func TestRestoreDisplayEscapes(t *testing.T) {
 	offerRestores(&out, rs, true, false, func(string) bool { return false })
 	if strings.Contains(out.String(), "‮") {
 		t.Errorf("bidi override shown raw: %q", out.String())
+	}
+}
+
+func TestImportedJobLinkNeedsRestore(t *testing.T) {
+	script := "#!/usr/bin/env bash\necho deploy\n"
+	cases := []struct {
+		name                  string
+		terminal, yes, answer bool
+		kept                  bool
+	}{
+		{"declined", true, false, false, false},
+		{"no terminal", false, false, true, false},
+		{"yes flag", true, true, true, false},
+		{"approved", true, false, true, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tempWorkDir(t)
+			noGitHub(t, nil)
+			restoreAnswers(t, tc.terminal, tc.answer)
+			saved := confirmYes
+			t.Cleanup(func() { confirmYes = saved })
+			confirmYes = tc.yes
+			dir, p := stubWith(t, deliverable{Text: "a"})
+			base := renderIssueFooter(p.Issues[0], dir)
+			if err := writeBase(dir, fsIssue, base); err != nil {
+				t.Fatal(err)
+			}
+			remote := renderIssueFooter(Issue{
+				Deliverable: []deliverable{{Text: "a"}},
+				Deploy:      []item{{Action: "ship", Jobs: []string{"deploy"}}},
+			}, jobDir(t, map[string]string{"deploy": script}))
+			store := newFakeStore(map[string]string{fsIssue: remote})
+			run := func() string {
+				var out bytes.Buffer
+				if _, err := footerFetch(&out, []string{dir}, store, nil); err != nil {
+					t.Fatal(err)
+				}
+				return out.String()
+			}
+			out := run()
+			back, err := readPlan(metaPath(dir))
+			if err != nil {
+				t.Fatal(err)
+			}
+			linked := slices.ContainsFunc(back.Issues[0].Deploy, func(it item) bool {
+				return slices.Contains(it.Jobs, "deploy")
+			})
+			_, serr := os.Lstat(filepath.Join(dir, workDirName, "deploy.sh"))
+			if tc.kept {
+				if !linked || serr != nil || readBase(dir, fsIssue) != remote {
+					t.Errorf("approved: linked=%v script=%v base updated=%v\n%s",
+						linked, serr, readBase(dir, fsIssue) == remote, out)
+				}
+				return
+			}
+			if linked || readBase(dir, fsIssue) != base || !errors.Is(serr, os.ErrNotExist) {
+				t.Errorf("unrestored: linked=%v base unchanged=%v script=%v\n%s",
+					linked, readBase(dir, fsIssue) == base, serr, out)
+			}
+			// The next sync offers the import and restore again, not a
+			// conflict.
+			out = run()
+			if strings.Contains(out, "conflict") {
+				t.Errorf("second sync conflicted:\n%s", out)
+			}
+		})
+	}
+}
+
+func TestImportedJobLinkFailingScriptIsConflict(t *testing.T) {
+	tempWorkDir(t)
+	noGitHub(t, nil)
+	asked := restoreAnswers(t, true, true)
+	dir, p := stubWith(t, deliverable{Text: "a"})
+	base := renderIssueFooter(p.Issues[0], dir)
+	if err := writeBase(dir, fsIssue, base); err != nil {
+		t.Fatal(err)
+	}
+	// No shebang: restoreCheck refuses it.
+	remote := renderIssueFooter(Issue{
+		Deliverable: []deliverable{{Text: "a"}},
+		Deploy:      []item{{Action: "ship", Jobs: []string{"deploy"}}},
+	}, jobDir(t, map[string]string{"deploy": "echo deploy\n"}))
+	store := newFakeStore(map[string]string{fsIssue: remote})
+	var rep footerReport
+	if _, err := collectFooters([]string{dir}, store, nil, &rep); err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Conflicts) != 1 || !strings.Contains(rep.Conflicts[0], "job deploy") || len(rep.Imported) != 0 {
+		t.Errorf("report = %+v", rep)
+	}
+	back, err := readPlan(metaPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(back.Issues[0].Deploy) != 0 || readBase(dir, fsIssue) != base || len(rep.restores) != 0 || len(*asked) != 0 {
+		t.Errorf("refused import wrote: %+v restores=%v", back.Issues[0], rep.restores)
 	}
 }
