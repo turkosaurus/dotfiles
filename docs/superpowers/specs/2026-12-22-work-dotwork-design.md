@@ -194,9 +194,11 @@ Execution: this Claude session orchestrates; each step is dispatched to a herdr 
 ## Amendments (decided during implementation)
 
 - **Single home per issue.** An issue's checklist lives only in its stub. Worktree `[[issue]]` entries are references (url, title, closed, project). This replaces "each worktree holds a synced copy", which made every issue a set of replicas that conflicted by construction.
-- **`work push`.** `work sync` only pulls and never prompts. Footer writes to GitHub happen only through `work push`, which needs a terminal and a `[y/N]` and ignores `-y`.
+- **One `work sync`.** It fetches from GitHub, then offers any pending footer updates with a diff and a `[y/N]`. Without a terminal it warns `non-tty prohibited from updating github`; with `-y` it warns `--yes cannot approve github updates`. Neither case writes to GitHub, and sync still exits 0. There is no separate push or pull command: those words stay git's.
 - **Fast sync.** Plans with no checklist content and no sync history make no footer calls; the rest are collected concurrently.
 - **No legacy formats.** Worktree `plan.toml` files are converted once by a throwaway binary outside the repo; `work` then ignores any remaining `plan.toml` except to report it. Task files in `~/w/t/` are abandoned, not migrated.
 - **Every removal is backed up.** Removing a worktree copies its `.work/` and `plan.md` to `~/w/.trash/` first and aborts if the copy fails.
 - **Multi-line values** are written as TOML multi-line strings; `tasks[]` entries as `'''` literals.
 - **Footer text rules.** Item text is one line, unique within its section, with no footer markers or trailing footnote marker. Footnotes use `[^work-N]` labels.
+- **No `tasks[]`.** `work` is for org work only. The only to-dos are the checklists: issue deliverables (in the stub) and `change`/`deploy` items on issues and PRs, all visible in GitHub footers. A plan still holding `tasks[]` is refused until converted; the uncommitted `~/w/.work-migrate.sh` converts each task's first line into a deliverable or PR change item and keeps the original in `.work/plan.toml.bak`.
+- **Job names** match `^[A-Za-z0-9][A-Za-z0-9._-]*$`; job scripts may not contain the footer markers, and every spliced body is re-parsed before an update is offered.
