@@ -20,15 +20,15 @@ type args struct {
 	Main    *mainCmd    `arg:"subcommand:main" help:"switch to the main worktree"`
 	Prev    *prevCmd    `arg:"subcommand:-" help:"previous worktree"`
 	New     *newCmd     `arg:"subcommand:new" help:"create a worktree ('.' or a PR URL) or an issue stub (issue URL)"`
-	Status  *statusCmd  `arg:"subcommand:status" help:"show plan.toml (no plan.toml here → work ls -wW)"`
+	Status  *statusCmd  `arg:"subcommand:status" help:"show the plan here (no plan here → work ls -wW)"`
 	Set     *setCmd     `arg:"subcommand:set" help:"multiselect + set status/due"`
-	Edit    *editCmd    `arg:"subcommand:edit" help:"edit plan.toml (-a for batch status editor)"`
+	Edit    *editCmd    `arg:"subcommand:edit" help:"edit .work/meta.toml (--review, --issue; -a for batch status editor)"`
 	Clean   *cleanCmd   `arg:"subcommand:clean" help:"remove worktrees with merged/closed PRs"`
 	Rm      *rmCmd      `arg:"subcommand:rm" help:"remove a worktree"`
 	Sync    *syncCmd    `arg:"subcommand:sync" help:"refresh plans from github, then offer pending footer updates ([y/N], terminal only)"`
 	Install *installCmd `arg:"subcommand:install" help:"install the shim into your shellrc"`
 	Legend   *legendCmd   `arg:"subcommand:legend" help:"print the icon legend"`
-	Validate *validateCmd `arg:"subcommand:validate" help:"parse plan.toml (-a for every plan)"`
+	Validate *validateCmd `arg:"subcommand:validate" help:"parse .work/meta.toml and review.toml (-a for every plan)"`
 	Config   *configCmd   `arg:"subcommand:config" help:"open ~/.config/work/config.toml in $EDITOR"`
 	Merge    *mergeCmd    `arg:"subcommand:merge" help:"merge multiple plans into one"`
 	Run      *runCmd      `arg:"subcommand:run" help:"review and run .work/<job>.sh, logging to .work/<job>.log"`

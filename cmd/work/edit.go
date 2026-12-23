@@ -16,7 +16,7 @@ type editCmd struct {
 }
 
 // runEdit has two modes:
-//   - "."   → open the current worktree's plan.toml in $EDITOR
+//   - "."   → open the current plan's .work/meta.toml in $EDITOR
 //   - empty → picker over filtered items → open chosen plan.toml
 //
 // Type/status filters and --all (include closed) apply to picker mode

@@ -10,7 +10,7 @@ import (
 )
 
 type validateCmd struct {
-	Arg string `arg:"positional" help:"'.' for current worktree's plan.toml (default)"`
+	Arg string `arg:"positional" help:"'.' for the current plan (default)"`
 	All bool   `arg:"-a,--all" help:"validate every plan under ~/w"`
 }
 
@@ -20,7 +20,7 @@ type brokenPlan struct {
 }
 
 // runValidate has two modes:
-//   - default / "." → validate the current worktree's plan.toml
+//   - default / "." → validate the current plan
 //   - --all         → walk every plan.toml under ~/w and report errors
 func runValidate(c *validateCmd) error {
 	if !c.All {
