@@ -26,8 +26,9 @@ common case:
 ## Setup
 
 1. Determine the worktree:
-   - If `$ARGUMENTS` is empty, use the current worktree (`work list -w` to
-     confirm you're in one).
+   - If `$ARGUMENTS` is empty, use the current worktree. `work status`
+     shows its plan and PR; outside a worktree it prints the work list
+     instead, which means you are not in one.
    - Otherwise, find the worktree whose plan contains that PR number.
 
 2. Refresh from GitHub:
