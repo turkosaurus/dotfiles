@@ -151,7 +151,12 @@ func (it inventoryItem) key() string {
 // row renders an item as columns for the summary table.
 func (it inventoryItem) row() []string {
 	if it.Worktree != nil {
-		return worktreeRow(*it.Worktree, it.PRIndex)
+		r := worktreeRow(*it.Worktree, it.PRIndex)
+		// Titles come from plans and GitHub; never let them drive the terminal.
+		for i := range r {
+			r[i] = escapeUnsafe(r[i])
+		}
+		return r
 	}
 	return []string{"", iconStatusUnknown, "", "?"}
 }

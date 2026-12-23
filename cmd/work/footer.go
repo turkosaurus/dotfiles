@@ -3,10 +3,13 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 )
 
 // The footer is the block sync owns at the end of an issue or PR body.
@@ -142,12 +145,17 @@ var backtickRun = regexp.MustCompile("`{3,}")
 
 // jobBlock renders .work/<job>.sh from dir as a fenced sh block indented
 // two spaces under its list item, headed by a `# <job>` comment. Empty
-// lines stay empty. A missing script renders a visible missing: line.
+// lines stay empty. A missing script renders a visible missing: line,
+// and one readJob refuses a refused: line (footerJobsError keeps such a
+// footer from being pushed).
 func jobBlock(dir, job string) []string {
 	rel := filepath.Join(workDirName, job+".sh")
-	data, err := os.ReadFile(filepath.Join(dir, rel))
-	if err != nil {
+	data, err := readJob(dir, job)
+	if errors.Is(err, fs.ErrNotExist) {
 		return []string{"  missing: " + rel}
+	}
+	if err != nil {
+		return []string{"  refused: " + rel}
 	}
 	body := strings.TrimSuffix(string(data), "\n")
 	fence := "```"
@@ -165,6 +173,59 @@ func jobBlock(dir, job string) []string {
 		lines = append(lines, "  "+l)
 	}
 	return append(lines, "  "+fence)
+}
+
+// readJob reads dir/.work/<job>.sh for a footer. The name must be a
+// valid job name, .work a real directory, and the script a regular file,
+// never followed through a symlink, so a footer can only publish a file
+// the user keeps in .work. A missing script is fs.ErrNotExist.
+func readJob(dir, job string) ([]byte, error) {
+	if err := validJobName(job); err != nil {
+		return nil, err
+	}
+	work := filepath.Join(dir, workDirName)
+	fi, err := os.Lstat(work)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.IsDir() {
+		return nil, fmt.Errorf("%s is not a directory", work)
+	}
+	p := filepath.Join(work, job+".sh")
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if errors.Is(err, syscall.ELOOP) {
+		return nil, fmt.Errorf("%s is a symlink", p)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if fi, err = f.Stat(); err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", p)
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", p, err)
+	}
+	return data, nil
+}
+
+// footerJobsError reports a job in items whose script exists but that
+// readJob refuses to read.
+func footerJobsError(dir string, lists ...[]item) error {
+	for _, items := range lists {
+		for _, it := range items {
+			for _, job := range it.Jobs {
+				if _, err := readJob(dir, job); err != nil && !errors.Is(err, fs.ErrNotExist) {
+					return fmt.Errorf("job %q: %w", job, err)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // extractFooter returns the footer block in body, delimiters included,

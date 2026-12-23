@@ -205,7 +205,7 @@ func homeWarnings(w io.Writer, planPath string) {
 	dir := filepath.Dir(filepath.Dir(planPath))
 	for _, iss := range p.Issues {
 		if err := checklistHomeError(dir, iss); err != nil {
-			fmt.Fprintf(w, "warning: %v (work sync folds it there)\n", err)
+			fmt.Fprintln(w, escapeUnsafe(fmt.Sprintf("warning: %v (work sync folds it there)", err)))
 		}
 	}
 }

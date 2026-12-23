@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/pterm/pterm"
@@ -103,6 +104,7 @@ func statusStyle(s statusKind) *pterm.Style {
 // issue listed in stubs is labelled with its stub, where its checklist
 // lives.
 func printPlanStatus(w io.Writer, p plan, stubs map[string]string) error {
+	p = escapePlanText(p)
 	st := statusStyle(p.Status)
 	title := p.Title
 	if title == "" {
@@ -169,6 +171,52 @@ func printPlanStatus(w io.Writer, p plan, stubs map[string]string) error {
 		}
 	}
 	return nil
+}
+
+// escapePlanText returns a copy of p with every printed text field
+// passed through escapeUnsafe, since plans and GitHub supply them.
+func escapePlanText(p plan) plan {
+	p.Title = escapeUnsafe(p.Title)
+	p.Tasks = slices.Clone(p.Tasks)
+	for i := range p.Tasks {
+		p.Tasks[i] = escapeUnsafe(p.Tasks[i])
+	}
+	issues := make([]Issue, len(p.Issues))
+	for i, iss := range p.Issues {
+		iss.Title, iss.URL = escapeUnsafe(iss.Title), escapeUnsafe(iss.URL)
+		iss.Project.Status = escapeUnsafe(iss.Project.Status)
+		ds := make([]deliverable, len(iss.Deliverable))
+		for j, d := range iss.Deliverable {
+			d.Text = escapeUnsafe(d.Text)
+			ds[j] = d
+		}
+		iss.Deliverable = ds
+		iss.Change, iss.Deploy = escapeItems(iss.Change), escapeItems(iss.Deploy)
+		issues[i] = iss
+	}
+	p.Issues = issues
+	prs := make([]PR, len(p.PRs))
+	for i, pr := range p.PRs {
+		pr.Title, pr.URL = escapeUnsafe(pr.Title), escapeUnsafe(pr.URL)
+		pr.Mergeable, pr.State = escapeUnsafe(pr.Mergeable), escapeUnsafe(pr.State)
+		pr.Change, pr.Deploy = escapeItems(pr.Change), escapeItems(pr.Deploy)
+		prs[i] = pr
+	}
+	p.PRs = prs
+	return p
+}
+
+func escapeItems(items []item) []item {
+	out := make([]item, len(items))
+	for i, it := range items {
+		it.Action, it.Confirmation = escapeUnsafe(it.Action), escapeUnsafe(it.Confirmation)
+		it.Jobs = slices.Clone(it.Jobs)
+		for j := range it.Jobs {
+			it.Jobs[j] = escapeUnsafe(it.Jobs[j])
+		}
+		out[i] = it
+	}
+	return out
 }
 
 // printItems renders change or deploy items as

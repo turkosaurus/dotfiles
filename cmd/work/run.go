@@ -46,6 +46,9 @@ func runRun(c *runCmd) error {
 		return fmt.Errorf("run: %w", err)
 	}
 	workDir := path.Join(cwd, ".work")
+	if err := checkWorkDir(workDir); err != nil {
+		return fmt.Errorf("run: %w", err)
+	}
 	if c.Job == "" {
 		return bootstrap(workDir)
 	}
@@ -55,9 +58,6 @@ func runRun(c *runCmd) error {
 		return fmt.Errorf("run: %w", err)
 	}
 	if err := checkJob(script); err != nil {
-		return fmt.Errorf("run: %w", err)
-	}
-	if err := writeLib(workDir); err != nil {
 		return fmt.Errorf("run: %w", err)
 	}
 	if !gitIgnores(cwd, ".work") && isGitWorktree(cwd) {
@@ -100,6 +100,11 @@ func runRun(c *runCmd) error {
 		}
 		rejectPrinter.Println(reason)
 		return exitWith(125)
+	}
+	// Refresh the shipped scripts only once the user has said yes; the job
+	// itself gets lib.sh on fd 4, never from disk.
+	if err := writeLib(workDir); err != nil {
+		return fmt.Errorf("run: %w", err)
 	}
 
 	code, err := runJob(script, src, logPath, os.Stdout, color)
@@ -151,9 +156,9 @@ func bootstrap(workDir string) error {
 // It returns the job's exit code, or 128+signal when killed.
 // An error means the job never started.
 func runJob(script string, src []byte, logPath string, stdout io.Writer, forceColor bool) (int, error) {
-	f, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	f, err := openLog(logPath)
 	if err != nil {
-		return 0, fmt.Errorf("opening %s: %w", logPath, err)
+		return 0, err
 	}
 	strip := &stripWriter{w: f}
 	defer func() {
@@ -262,9 +267,9 @@ func gitIgnores(dir, name string) bool {
 
 // appendReject records a declined run in the job's log.
 func appendReject(logPath, reason string) error {
-	f, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	f, err := openLog(logPath)
 	if err != nil {
-		return fmt.Errorf("opening %s: %w", logPath, err)
+		return err
 	}
 	if _, err := fmt.Fprintf(f, "reject: %s\n", reason); err != nil {
 		f.Close()
@@ -276,11 +281,57 @@ func appendReject(logPath, reason string) error {
 	return nil
 }
 
+// openLog opens a job log for appending, creating it when missing. It
+// never follows a symlink and refuses anything but a regular file, so a
+// planted link cannot aim the log at a file outside .work.
+func openLog(logPath string) (*os.File, error) {
+	f, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY|syscall.O_NOFOLLOW, 0o644)
+	if errors.Is(err, syscall.ELOOP) {
+		return nil, fmt.Errorf("opening %s: is a symlink; refusing", logPath)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("opening %s: %w", logPath, err)
+	}
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		f.Close()
+		return nil, fmt.Errorf("opening %s: not a regular file; refusing", logPath)
+	}
+	return f, nil
+}
+
+// checkWorkDir refuses a .work that is a symlink or not a directory. A
+// missing .work is fine; bootstrap creates it.
+func checkWorkDir(workDir string) error {
+	fi, err := os.Lstat(workDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("checking %s: %w", workDir, err)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%s is a symlink; refusing", workDir)
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("%s is not a directory", workDir)
+	}
+	return nil
+}
+
+// validJobName rejects job names that could escape .work.
+func validJobName(job string) error {
+	if job == "" || job == "." || job == ".." || strings.Contains(job, "/") {
+		return fmt.Errorf("invalid job name %q", job)
+	}
+	return nil
+}
+
 // jobPaths returns the script and log paths for job under workDir.
 // It rejects names that could escape workDir and stats nothing.
 func jobPaths(workDir, job string) (script, logPath string, err error) {
-	if job == "" || job == "." || job == ".." || strings.Contains(job, "/") {
-		return "", "", fmt.Errorf("invalid job name %q", job)
+	if err := validJobName(job); err != nil {
+		return "", "", err
 	}
 	base := filepath.Join(workDir, job)
 	return base + ".sh", base + ".log", nil
@@ -331,13 +382,44 @@ func checkChars(script string, src []byte) error {
 			return fmt.Errorf("invalid UTF-8 in %s line %d", script, line)
 		case r == '\n':
 			line++
-		case r == '\t':
-		case unicode.IsControl(r) || unicode.Is(unicode.Cf, r):
+		case unsafeRune(r):
 			return fmt.Errorf("unsafe character U+%04X in %s line %d",
 				r, script, line)
 		}
 	}
 	return nil
+}
+
+// unsafeRune reports a rune that could make what a terminal shows differ
+// from the text: a control character other than newline and tab, or a
+// Unicode format character (bidi overrides, zero-width marks).
+func unsafeRune(r rune) bool {
+	if r == '\n' || r == '\t' {
+		return false
+	}
+	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+}
+
+// escapeUnsafe returns s with every rune checkChars refuses, and every
+// invalid UTF-8 byte, written as a visible \x{..} or \u{....} sequence,
+// so text from GitHub or a plan cannot drive the terminal.
+func escapeUnsafe(s string) string {
+	var b strings.Builder
+	for len(s) > 0 {
+		r, size := utf8.DecodeRuneInString(s)
+		switch {
+		case r == utf8.RuneError && size == 1:
+			fmt.Fprintf(&b, "\\x{%02x}", s[0])
+		case unsafeRune(r) && r < 0x100:
+			fmt.Fprintf(&b, "\\x{%02x}", r)
+		case unsafeRune(r):
+			fmt.Fprintf(&b, "\\u{%04x}", r)
+		default:
+			b.WriteString(s[:size])
+		}
+		s = s[size:]
+	}
+	return b.String()
 }
 
 // lintScript fails on a bash syntax error in src, then prints any

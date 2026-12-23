@@ -212,6 +212,11 @@ func validateItems(prefix string, change, deploy []item) error {
 			if it.Action == "" {
 				return fmt.Errorf("%s.%s[%d].action is empty", prefix, l.name, i)
 			}
+			for j, job := range it.Jobs {
+				if err := validJobName(job); err != nil {
+					return fmt.Errorf("%s.%s[%d].jobs[%d]: %w", prefix, l.name, i, j, err)
+				}
+			}
 		}
 	}
 	return nil

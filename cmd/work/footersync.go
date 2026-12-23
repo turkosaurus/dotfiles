@@ -618,10 +618,17 @@ func (ps *footerPass) render(t *footerTarget) string {
 func (ps *footerPass) targetError(t *footerTarget) error {
 	h := t.home
 	if t.issue >= 0 {
-		return issueFooterError(h.plan.Issues[t.issue])
+		iss := h.plan.Issues[t.issue]
+		if err := issueFooterError(iss); err != nil {
+			return err
+		}
+		return footerJobsError(h.dir, iss.Change, iss.Deploy)
 	}
 	pr := h.plan.PRs[t.pr]
-	return prFooterError(pr, ps.closesRefs(h.plan, pr.URL))
+	if err := prFooterError(pr, ps.closesRefs(h.plan, pr.URL)); err != nil {
+		return err
+	}
+	return footerJobsError(h.dir, pr.Change, pr.Deploy)
 }
 
 // findPR returns the [[pr]] entry for url from the pass, else from any
@@ -699,7 +706,7 @@ func pushSummary(pushes []pendingPush) string {
 	for _, ps := range pushes {
 		fmt.Fprintf(&b, "%s\n%s\n", ps.url, lineDiff(ps.remote, ps.footer))
 	}
-	return b.String()
+	return escapeUnsafe(b.String())
 }
 
 // stubIssueFor returns iss as its stub holds it, checklist included, or
@@ -949,24 +956,23 @@ func footerPush(w io.Writer, dirs []string, store bodyStore, terminal bool, conf
 	return nil
 }
 
-// printFooterReport writes one line per footer outcome.
+// printFooterReport writes one line per footer outcome. Every line holds
+// text from GitHub or a plan, so it is escaped (see escapeUnsafe).
 func printFooterReport(w io.Writer, rep footerReport) {
-	for _, s := range rep.Pulled {
-		fmt.Fprintf(w, "footer: pulled %s\n", s)
+	groups := []struct {
+		prefix string
+		lines  []string
+	}{
+		{"footer: pulled ", rep.Pulled},
+		{"footer: pushed ", rep.Pushed},
+		{"footer conflict: ", rep.Conflicts},
+		{"footer not pushed: ", rep.Aborted},
+		{"footer: ", rep.Notes},
+		{"ready to close: ", rep.Ready},
 	}
-	for _, s := range rep.Pushed {
-		fmt.Fprintf(w, "footer: pushed %s\n", s)
-	}
-	for _, s := range rep.Conflicts {
-		fmt.Fprintf(w, "footer conflict: %s\n", s)
-	}
-	for _, s := range rep.Aborted {
-		fmt.Fprintf(w, "footer not pushed: %s\n", s)
-	}
-	for _, s := range rep.Notes {
-		fmt.Fprintf(w, "footer: %s\n", s)
-	}
-	for _, s := range rep.Ready {
-		fmt.Fprintf(w, "ready to close: %s\n", s)
+	for _, g := range groups {
+		for _, s := range g.lines {
+			fmt.Fprintln(w, escapeUnsafe(g.prefix+s))
+		}
 	}
 }
