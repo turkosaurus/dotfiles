@@ -46,12 +46,10 @@ func TestPickMergePrimaryTiebreaksByMtime(t *testing.T) {
 
 func TestMergePlanFieldsUnions(t *testing.T) {
 	dst := plan{
-		Tasks:  []string{"a", "b"},
 		Issues: []Issue{{URL: "https://issue/1", Title: "one"}},
 		PRs:    []PR{{URL: "https://pr/A", Title: "A"}},
 	}
 	src := plan{
-		Tasks: []string{"b", "c"}, // "b" is a dupe, should be skipped
 		Issues: []Issue{
 			{URL: "https://issue/1", Title: "still one"}, // dupe URL, skipped
 			{URL: "https://issue/2", Title: "two"},
@@ -63,9 +61,6 @@ func TestMergePlanFieldsUnions(t *testing.T) {
 	}
 	mergePlanFields(&dst, src)
 
-	if !reflect.DeepEqual(dst.Tasks, []string{"a", "b", "c"}) {
-		t.Errorf("tasks union failed: %v", dst.Tasks)
-	}
 	if len(dst.Issues) != 2 {
 		t.Errorf("issues union failed: %v", dst.Issues)
 	}

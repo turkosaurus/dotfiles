@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/pterm/pterm"
 )
 
 // mergeResult is the outcome of a three-way merge of checked state.
@@ -505,6 +507,10 @@ func (ps *footerPass) sync(t *footerTarget) (pendingPush, bool) {
 	}
 	merged := ps.render(t)
 	if r.PushFooter && merged != remote {
+		if err := splicedFooterError(t.body, merged); err != nil {
+			rep.Conflicts = append(rep.Conflicts, fmt.Sprintf("%s: cannot render footer: %v", t.url, err))
+			return pendingPush{}, false
+		}
 		return pendingPush{dir: h.dir, url: t.url, firstBody: t.body, remote: remote, footer: merged}, true
 	}
 	if remote != "" {
@@ -885,10 +891,12 @@ func footerConfirm(w io.Writer) func(summary string) bool {
 	}
 }
 
-// footerSync is the footer pass of `work sync`: it folds worktree issue
-// checklists into their stubs, pulls ticks and drift into every plan, and
-// reports pending pushes. It never writes to GitHub and never prompts.
-func footerSync(w io.Writer, dirs []string, store bodyStore, fetched map[string]issueInfo) error {
+// footerFetch is the read side of the footer pass in `work sync`.
+// It folds worktree issue checklists into their stubs,
+// pulls ticks and drift into every plan,
+// and returns the GitHub updates still pending.
+// It never writes to GitHub and never prompts.
+func footerFetch(w io.Writer, dirs []string, store bodyStore, fetched map[string]issueInfo) ([]pendingPush, error) {
 	var rep footerReport
 	for _, dir := range dirs {
 		if isStub(dir) {
@@ -905,55 +913,57 @@ func footerSync(w io.Writer, dirs []string, store bodyStore, fetched map[string]
 		}
 	}
 	pushes, err := collectFooters(dirs, store, fetched, &rep)
-	rep.Pending = len(pushes)
 	printFooterReport(w, rep)
-	if rep.Pending > 0 {
-		fmt.Fprintln(w, pendingLine(rep.Pending))
-	}
 	if err != nil {
-		return fmt.Errorf("footers: %w", err)
+		return nil, fmt.Errorf("footers: %w", err)
 	}
-	return nil
+	return pushes, nil
 }
 
-// pendingLine reports n footer pushes waiting for work push.
-func pendingLine(n int) string {
-	if n == 1 {
-		return "1 footer push pending: work push"
+// offerUpdates shows one summary of pushes (URL plus footer diff), asks
+// [y/N], and writes each approved update with the re-read guard. Without
+// a terminal, or under --yes, it warns and writes nothing.
+func offerUpdates(w io.Writer, pushes []pendingPush, store bodyStore, terminal, yes bool, confirm func(summary string) bool) error {
+	n := len(pushes)
+	if n == 0 {
+		return nil
 	}
-	return fmt.Sprintf("%d footer pushes pending: work push", n)
-}
-
-// footerPush is `work push`: it refuses without a terminal, collects the
-// same pushes `work sync` reports, shows them in one summary, and pushes
-// on [y/N] with the re-read guard.
-func footerPush(w io.Writer, dirs []string, store bodyStore, terminal bool, confirm func(summary string) bool) error {
-	if !terminal {
-		fmt.Fprintln(w, "push: needs a terminal to confirm")
-		return exitWith(1)
-	}
-	var rep footerReport
-	pushes, err := collectFooters(dirs, store, nil, &rep)
-	if err != nil {
-		printFooterReport(w, rep)
-		return fmt.Errorf("push: %w", err)
-	}
+	warn := pterm.Warning.WithWriter(w)
 	switch {
-	case len(pushes) == 0:
-		fmt.Fprintln(w, "push: nothing to push")
-	case !confirm(pushSummary(pushes)):
-		rep.Pending = len(pushes)
+	case !terminal:
+		warn.Printfln("non-tty prohibited from updating github (%d pending)", n)
+	case yes:
+		warn.Printfln("--yes cannot approve github updates (%d pending)", n)
 	default:
-		err = pushFooters(pushes, store, &rep)
-	}
-	printFooterReport(w, rep)
-	if rep.Pending > 0 {
-		fmt.Fprintf(w, "push declined (%d pending)\n", rep.Pending)
-	}
-	if err != nil {
-		return fmt.Errorf("push: %w", err)
+		var rep footerReport
+		var err error
+		if confirm(pushSummary(pushes)) {
+			err = pushFooters(pushes, store, &rep)
+		} else {
+			rep.Pending = n
+		}
+		printFooterReport(w, rep)
+		if rep.Pending > 0 {
+			fmt.Fprintf(w, "update declined (%d pending)\n", rep.Pending)
+		}
+		if err != nil {
+			return fmt.Errorf("update: %w", err)
+		}
+		return nil
 	}
 	return nil
+}
+
+// livePushes drops pushes whose plan is gone, such as a worktree removed
+// by auto-close, so a base is never written into a removed dir.
+func livePushes(pushes []pendingPush) []pendingPush {
+	var out []pendingPush
+	for _, ps := range pushes {
+		if _, err := os.Stat(metaPath(ps.dir)); err == nil {
+			out = append(out, ps)
+		}
+	}
+	return out
 }
 
 // printFooterReport writes one line per footer outcome. Every line holds

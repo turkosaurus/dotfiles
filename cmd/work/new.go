@@ -28,7 +28,7 @@ type newCmd struct {
 //   - Arg == ""            → print usage
 //   - Arg == "."           → worktree from the current branch (or a stub)
 //   - issue / PR URL       → issue stub / PR worktree
-//   - else                 → refused: task files are gone
+//   - else                 → refused
 func runNew(c *newCmd) error {
 	if c.Branch != "" {
 		return newFromBranch(c.Repo, c.Branch)
@@ -63,7 +63,7 @@ run 'work new .'. To navigate an existing worktree, use 'work' or
 		emitPath(dir)
 		return nil
 	}
-	return fmt.Errorf("tasks are gone: open an issue, then work new <issue-url>")
+	return fmt.Errorf("work new takes '.', an issue URL, or a PR URL: open an issue, then work new <issue-url>")
 }
 
 // newFromBranch creates a fresh worktree by branching off origin's default

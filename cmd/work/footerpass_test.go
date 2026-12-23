@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -10,71 +9,6 @@ import (
 	"strings"
 	"testing"
 )
-
-func TestFooterSyncNeverPushes(t *testing.T) {
-	tempWorkDir(t)
-	noGitHub(t, nil)
-	stub, _ := stubWith(t, deliverable{Text: "runbook"})
-	store := newFakeStore(map[string]string{fsIssue: "body"})
-	// confirmYes must not turn sync into a push either.
-	saved := confirmYes
-	t.Cleanup(func() { confirmYes = saved })
-	confirmYes = true
-	var out bytes.Buffer
-	if err := footerSync(&out, []string{stub}, store, nil); err != nil {
-		t.Fatal(err)
-	}
-	if len(store.sets) != 0 || store.reads[fsIssue] != 1 {
-		t.Errorf("sync wrote or re-read: sets=%v reads=%v", store.sets, store.reads)
-	}
-	if !strings.Contains(out.String(), "1 footer push pending: work push") {
-		t.Errorf("out = %q", out.String())
-	}
-}
-
-func TestFooterPushNeedsTerminal(t *testing.T) {
-	tempWorkDir(t)
-	noGitHub(t, nil)
-	stub, _ := stubWith(t, deliverable{Text: "runbook"})
-	store := newFakeStore(map[string]string{fsIssue: "body"})
-	var out bytes.Buffer
-	err := footerPush(&out, []string{stub}, store, false, func(string) bool {
-		t.Errorf("confirm called without a terminal")
-		return true
-	})
-	var ee exitError
-	if !errors.As(err, &ee) || ee.code != 1 {
-		t.Errorf("err = %v, want exit 1", err)
-	}
-	if len(store.reads) != 0 || len(store.sets) != 0 {
-		t.Errorf("GitHub touched: reads=%v sets=%v", store.reads, store.sets)
-	}
-}
-
-func TestRunPushIgnoresYes(t *testing.T) {
-	saved := confirmYes
-	t.Cleanup(func() { confirmYes = saved })
-	confirmYes = true
-	// Test stdin is not a terminal.
-	var ee exitError
-	if err := runPush(&pushCmd{}); !errors.As(err, &ee) || ee.code != 1 {
-		t.Errorf("runPush = %v, want exit 1", err)
-	}
-}
-
-func TestFooterPushDeclined(t *testing.T) {
-	tempWorkDir(t)
-	noGitHub(t, nil)
-	stub, _ := stubWith(t, deliverable{Text: "runbook"})
-	store := newFakeStore(map[string]string{fsIssue: "body"})
-	var out bytes.Buffer
-	if err := footerPush(&out, []string{stub}, store, true, no); err != nil {
-		t.Fatal(err)
-	}
-	if len(store.sets) != 0 || !strings.Contains(out.String(), "push declined (1 pending)") {
-		t.Errorf("sets=%v out=%q", store.sets, out.String())
-	}
-}
 
 func TestFooterPassNoChecklistNoCalls(t *testing.T) {
 	tempWorkDir(t)
@@ -102,7 +36,7 @@ func TestFooterPassNoChecklistNoCalls(t *testing.T) {
 	store := newFakeStore(map[string]string{})
 	var out bytes.Buffer
 	dir := filepath.Dir(filepath.Dir(stub.Path))
-	if err := footerSync(&out, []string{dir, wt}, store, nil); err != nil {
+	if _, err := footerFetch(&out, []string{dir, wt}, store, nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(store.reads) != 0 {
@@ -132,7 +66,7 @@ func TestFooterPassReusesFetched(t *testing.T) {
 	fetched := map[string]issueInfo{fsIssue: {issue: Issue{URL: fsIssue}, linked: []ghPR{{URL: fsPR}}}}
 	store := newFakeStore(map[string]string{fsIssue: "", fsPR: ""})
 	var out bytes.Buffer
-	if err := footerSync(&out, []string{wt}, store, fetched); err != nil {
+	if _, err := footerFetch(&out, []string{wt}, store, fetched); err != nil {
 		t.Fatal(err)
 	}
 	sd, _ := stubDir(fsIssue)
@@ -147,8 +81,8 @@ func TestFooterPassReusesFetched(t *testing.T) {
 	if err != nil || hasChecklist(wp.Issues[0]) {
 		t.Errorf("drift written to the worktree: %+v, %v", wp.Issues, err)
 	}
-	if !strings.Contains(out.String(), "2 footer pushes pending") {
-		t.Errorf("out = %q", out.String())
+	if len(store.sets) != 0 {
+		t.Errorf("fetch wrote to GitHub: %v", store.sets)
 	}
 }
 
@@ -168,21 +102,21 @@ func TestFooterPassKeepsConcurrentEdit(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		q.Tasks = append(q.Tasks, "added mid-sync")
+		q.Slug = "added-mid-sync"
 		if err := writePlan(q); err != nil {
 			t.Error(err)
 		}
 	}
 	var out bytes.Buffer
-	if err := footerSync(&out, []string{dir}, store, nil); err != nil {
+	if _, err := footerFetch(&out, []string{dir}, store, nil); err != nil {
 		t.Fatal(err)
 	}
 	back, err := readPlan(metaPath(dir))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(back.Tasks, []string{"added mid-sync"}) || !back.Issues[0].Deliverable[0].Done {
-		t.Errorf("tasks=%q deliverables=%+v", back.Tasks, back.Issues[0].Deliverable)
+	if back.Slug != "added-mid-sync" || !back.Issues[0].Deliverable[0].Done {
+		t.Errorf("slug=%q deliverables=%+v", back.Slug, back.Issues[0].Deliverable)
 	}
 }
 
@@ -249,10 +183,10 @@ func TestFooterSyncFolds(t *testing.T) {
 		Issues: []Issue{{URL: fsIssue, Deliverable: []deliverable{{Text: "runbook"}}}}})
 	store := newFakeStore(map[string]string{fsIssue: ""})
 	var out bytes.Buffer
-	if err := footerSync(&out, []string{wt}, store, nil); err != nil {
+	if _, err := footerFetch(&out, []string{wt}, store, nil); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "folded "+fsIssue) || !strings.Contains(out.String(), "1 footer push pending") {
+	if !strings.Contains(out.String(), "folded "+fsIssue) {
 		t.Errorf("out = %q", out.String())
 	}
 	sd, _ := stubDir(fsIssue)

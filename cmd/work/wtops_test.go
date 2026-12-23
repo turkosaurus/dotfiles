@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -19,14 +18,13 @@ func fixedTrashTime(t *testing.T) string {
 	return "20261222-093005"
 }
 
-func TestPreservePendingIntoStub(t *testing.T) {
+func TestPreservePendingBacksUpOnly(t *testing.T) {
 	w := tempWorkDir(t)
 	stamp := fixedTrashTime(t)
 	dir := filepath.Join(w, "cloud", "probe")
 	writeMeta(t, dir, plan{
 		Title:  "probe",
 		Status: statusClosed,
-		Tasks:  []string{"follow up"},
 		Issues: []Issue{{URL: "https://github.com/o/lab/issues/7", Title: "lab issue"}},
 	})
 	before, err := os.ReadFile(metaPath(dir))
@@ -37,14 +35,9 @@ func TestPreservePendingIntoStub(t *testing.T) {
 	if err := os.WriteFile(job, []byte("ran\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	wt := worktree{Path: dir, Repo: "cloud", Branch: "probe"}
-	got, trash, err := preservePending(wt, true)
+	trash, err := preservePending(worktree{Path: dir, Repo: "cloud", Branch: "probe"})
 	if err != nil {
 		t.Fatalf("preservePending: %v", err)
-	}
-	stub := filepath.Join(w, "lab", "7")
-	if got != stub {
-		t.Errorf("preserved to %q, want %q", got, stub)
 	}
 	wantTrash := filepath.Join(w, trashDirName, "cloud", "probe-"+stamp)
 	if trash != wantTrash {
@@ -57,12 +50,8 @@ func TestPreservePendingIntoStub(t *testing.T) {
 			t.Errorf("%s not copied to trash (err %v)", name, err)
 		}
 	}
-	p, err := readPlan(metaPath(stub))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(p.Tasks, []string{"follow up"}) || p.Status != statusWorking {
-		t.Errorf("stub = %+v", p)
+	if stubExists() {
+		t.Errorf("stub created on removal")
 	}
 	if after, _ := os.ReadFile(metaPath(dir)); !bytes.Equal(after, before) {
 		t.Errorf("worktree plan changed")
@@ -75,7 +64,6 @@ func TestPreservePendingToTrash(t *testing.T) {
 	dir := filepath.Join(w, "cloud", "chore")
 	p := splitFixture(dir)
 	p.Issues = nil
-	p.Tasks = []string{"do it"}
 	if err := writePlan(p); err != nil {
 		t.Fatal(err)
 	}
@@ -84,13 +72,13 @@ func TestPreservePendingToTrash(t *testing.T) {
 		t.Fatal(err)
 	}
 	wt := worktree{Path: dir, Repo: "cloud", Branch: "turk/chore"}
-	stubDir, got, err := preservePending(wt, true)
+	got, err := preservePending(wt)
 	if err != nil {
 		t.Fatalf("preservePending: %v", err)
 	}
 	want := filepath.Join(w, trashDirName, "cloud", "turk-chore-"+stamp)
-	if got != want || stubDir != "" {
-		t.Errorf("preservePending = %q, %q; want no stub, trash %q", stubDir, got, want)
+	if got != want {
+		t.Errorf("preservePending = %q; want trash %q", got, want)
 	}
 	for _, name := range []string{metaFileName, reviewFileName, "deploy.sh"} {
 		src, _ := os.ReadFile(filepath.Join(dir, workDirName, name))
@@ -119,15 +107,15 @@ func TestPreservePendingToTrash(t *testing.T) {
 	}
 }
 
-func TestPreservePendingNoTasks(t *testing.T) {
+func TestPreservePendingEmptyPlan(t *testing.T) {
 	w := tempWorkDir(t)
 	stamp := fixedTrashTime(t)
 	dir := filepath.Join(w, "cloud", "idle")
 	writeMeta(t, dir, plan{Title: "idle", Status: statusOpen})
-	stubDir, trash, err := preservePending(worktree{Path: dir, Repo: "cloud", Branch: "idle"}, true)
+	trash, err := preservePending(worktree{Path: dir, Repo: "cloud", Branch: "idle"})
 	want := filepath.Join(w, trashDirName, "cloud", "idle-"+stamp)
-	if err != nil || stubDir != "" || trash != want {
-		t.Errorf("preservePending = %q, %q, %v; want backup only at %s", stubDir, trash, err, want)
+	if err != nil || trash != want {
+		t.Errorf("preservePending = %q, %v; want backup at %s", trash, err, want)
 	}
 }
 
@@ -137,9 +125,9 @@ func TestPreservePendingNothingToCopy(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	stubDir, trash, err := preservePending(worktree{Path: dir, Repo: "cloud", Branch: "bare"}, true)
-	if err != nil || stubDir != "" || trash != "" {
-		t.Errorf("preservePending = %q, %q, %v; want nothing", stubDir, trash, err)
+	trash, err := preservePending(worktree{Path: dir, Repo: "cloud", Branch: "bare"})
+	if err != nil || trash != "" {
+		t.Errorf("preservePending = %q, %v; want nothing", trash, err)
 	}
 	if _, err := os.Stat(filepath.Join(w, trashDirName)); !os.IsNotExist(err) {
 		t.Errorf("trash created with nothing to copy: %v", err)
@@ -154,7 +142,8 @@ func TestPreserveStaleUnmigrated(t *testing.T) {
 		t.Fatal(err)
 	}
 	legacy := filepath.Join(dir, legacyPlanFileName)
-	p := plan{Title: "stale but tasky", Status: statusOpen, Tasks: []string{"one"}, Path: legacy}
+	p := plan{Title: "stale", Status: statusOpen, Path: legacy,
+		PRs: []PR{{URL: "https://github.com/o/cloud/pull/1", Change: []item{{Action: "one"}}}}}
 	if err := writePlan(p); err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +166,7 @@ func TestPreserveStaleUnmigrated(t *testing.T) {
 
 func TestNewTitleRefused(t *testing.T) {
 	err := runNew(&newCmd{Arg: "some idea"})
-	if err == nil || !strings.Contains(err.Error(), "tasks are gone: open an issue, then work new <issue-url>") {
+	if err == nil || !strings.Contains(err.Error(), "open an issue, then work new <issue-url>") {
 		t.Errorf("err = %v", err)
 	}
 }
@@ -202,13 +191,12 @@ func fakeRemove(t *testing.T, stamp string, want string) *[]string {
 }
 
 // removalFixture writes a worktree cloud/<branch> with a job script and,
-// when tasks is set, pending tasks on an issue.
-func removalFixture(t *testing.T, branch string, tasks bool) worktree {
+// when issue is set, the lab/7 issue.
+func removalFixture(t *testing.T, branch string, issue bool) worktree {
 	t.Helper()
 	dir := filepath.Join(defaultWorkDir, "cloud", branch)
 	p := plan{Title: branch, Status: statusWorking}
-	if tasks {
-		p.Tasks = []string{"follow up"}
+	if issue {
 		p.Issues = []Issue{{URL: "https://github.com/o/lab/issues/7", Title: "lab issue"}}
 	}
 	writeMeta(t, dir, p)
@@ -218,14 +206,10 @@ func removalFixture(t *testing.T, branch string, tasks bool) worktree {
 	return worktree{Path: dir, Repo: "cloud", Branch: branch}
 }
 
-// stubTasks returns the tasks[] of the lab/7 stub, or nil when it is absent.
-func stubTasks(t *testing.T) []string {
-	t.Helper()
-	p, err := readPlan(metaPath(filepath.Join(defaultWorkDir, "lab", "7")))
-	if err != nil {
-		return nil
-	}
-	return p.Tasks
+// stubExists reports whether the lab/7 stub exists.
+func stubExists() bool {
+	_, err := os.Stat(filepath.Join(defaultWorkDir, "lab", "7"))
+	return err == nil
 }
 
 func withYes(t *testing.T) {
@@ -235,52 +219,38 @@ func withYes(t *testing.T) {
 	confirmYes = true
 }
 
-func TestRmBacksUpThenMerges(t *testing.T) {
+func TestRmBacksUpWithoutStub(t *testing.T) {
 	tempWorkDir(t)
 	stamp := fixedTrashTime(t)
-	withYes(t)
 	wt := removalFixture(t, "probe", true)
 	removed := fakeRemove(t, stamp, "job.sh")
 	if err := processRm(inventoryItem{Worktree: &wt, PRIndex: -1}); err != nil {
 		t.Fatalf("processRm: %v", err)
 	}
-	if len(*removed) != 1 {
-		t.Errorf("removed = %v", *removed)
-	}
-	if got := stubTasks(t); !reflect.DeepEqual(got, []string{"follow up"}) {
-		t.Errorf("stub tasks = %v", got)
+	if len(*removed) != 1 || stubExists() {
+		t.Errorf("removed = %v, stub = %v", *removed, stubExists())
 	}
 }
 
-func TestRmNoTasksStillBacksUp(t *testing.T) {
+func TestRmNamedConfirms(t *testing.T) {
 	tempWorkDir(t)
 	stamp := fixedTrashTime(t)
-	wt := removalFixture(t, "idle", false)
+	wt := removalFixture(t, "probe", false)
 	removed := fakeRemove(t, stamp, "job.sh")
-	if err := processRm(inventoryItem{Worktree: &wt, PRIndex: -1}); err != nil {
-		t.Fatalf("processRm: %v", err)
-	}
-	if len(*removed) != 1 {
-		t.Errorf("removed = %v", *removed)
-	}
-}
-
-func TestRmCloseWithBacksUpWithoutMerge(t *testing.T) {
-	tempWorkDir(t)
-	stamp := fixedTrashTime(t)
 	saved := decideRm
 	t.Cleanup(func() { decideRm = saved })
-	decideRm = func(worktree) (rmAction, error) { return rmCloseWith, nil }
-	wt := removalFixture(t, "probe", true)
-	removed := fakeRemove(t, stamp, "job.sh")
-	if err := processRm(inventoryItem{Worktree: &wt, PRIndex: -1}); err != nil {
-		t.Fatalf("processRm: %v", err)
+	var asked []string
+	answer := false
+	decideRm = func(w worktree) bool { asked = append(asked, w.Path); return answer }
+	if err := runRm(&rmCmd{Name: "cloud/probe"}); err == nil || len(*removed) != 0 {
+		t.Errorf("declined rm: err=%v removed=%v", err, *removed)
 	}
-	if len(*removed) != 1 {
-		t.Errorf("removed = %v", *removed)
+	answer = true
+	if err := runRm(&rmCmd{Name: "cloud/probe"}); err != nil || len(*removed) != 1 {
+		t.Errorf("confirmed rm: err=%v removed=%v", err, *removed)
 	}
-	if got := stubTasks(t); got != nil {
-		t.Errorf("close-with merged into stub: %v", got)
+	if len(asked) != 2 || asked[0] != wt.Path {
+		t.Errorf("asked = %v", asked)
 	}
 }
 
@@ -292,8 +262,8 @@ func TestCleanBacksUp(t *testing.T) {
 	if err := cleanRemove(wt); err != nil {
 		t.Fatalf("cleanRemove: %v", err)
 	}
-	if len(*removed) != 1 || stubTasks(t) == nil {
-		t.Errorf("removed = %v, stub tasks = %v", *removed, stubTasks(t))
+	if len(*removed) != 1 || stubExists() {
+		t.Errorf("removed = %v, stub = %v", *removed, stubExists())
 	}
 }
 
@@ -308,9 +278,8 @@ func TestMergeCleanupBacksUp(t *testing.T) {
 	if len(*removed) != 1 {
 		t.Errorf("removed = %v", *removed)
 	}
-	// Its tasks already went to the merge primary.
-	if got := stubTasks(t); got != nil {
-		t.Errorf("merge cleanup merged into stub: %v", got)
+	if stubExists() {
+		t.Errorf("merge cleanup made a stub")
 	}
 }
 
@@ -373,8 +342,8 @@ func TestBackupFailureAbortsRemoval(t *testing.T) {
 			t.Errorf("path %d succeeded despite a failed backup", i)
 		}
 	}
-	if got := stubTasks(t); got != nil {
-		t.Errorf("merged into stub despite a failed backup: %v", got)
+	if stubExists() {
+		t.Errorf("stub made despite a failed backup")
 	}
 }
 

@@ -16,10 +16,9 @@ type pickCmd struct {
 type mainCmd struct{} // work main
 type prevCmd struct{} // work -
 
-// runPick presents a unified interactive select over worktrees + tasks when
-// no name is given. Selecting a worktree emits its path; selecting a task
-// opens the task file in $EDITOR. When a name is given, only worktrees are
-// matched (task numbers can be added later if desired).
+// runPick presents a unified interactive select over worktrees and issue
+// stubs when no name is given; selecting one emits its path. When a name
+// is given, only worktrees are matched.
 func runPick(c *pickCmd) error {
 	if c.Name == "" {
 		items, err := loadInventory(c.showKinds())

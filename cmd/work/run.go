@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -319,10 +320,15 @@ func checkWorkDir(workDir string) error {
 	return nil
 }
 
-// validJobName rejects job names that could escape .work.
+// jobNameRe is the only job-name shape accepted: it cannot escape .work,
+// hide as a dotfile, read as a flag, or carry markup or whitespace into
+// a footer.
+var jobNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+// validJobName rejects any job name jobNameRe does not match.
 func validJobName(job string) error {
-	if job == "" || job == "." || job == ".." || strings.Contains(job, "/") {
-		return fmt.Errorf("invalid job name %q", job)
+	if !jobNameRe.MatchString(job) {
+		return fmt.Errorf("invalid job name %q: want %s", job, jobNameRe)
 	}
 	return nil
 }

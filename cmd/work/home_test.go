@@ -80,7 +80,7 @@ func TestFoldChecklists(t *testing.T) {
 		t.Fatal(err)
 	}
 	wt := filepath.Join(defaultWorkDir, "cloud", "probe")
-	writeMeta(t, wt, plan{Title: "probe", Status: statusWorking, Tasks: []string{"keep"},
+	writeMeta(t, wt, plan{Title: "probe", Status: statusWorking, Slug: "keep",
 		Issues: []Issue{
 			{URL: homeIssueA, Title: "a", Deliverable: []deliverable{{Text: "runbook", Done: true}},
 				Change: []item{{Action: "retry"}}},
@@ -125,7 +125,7 @@ func TestFoldChecklists(t *testing.T) {
 			t.Errorf("worktree still holds %s's checklist: %+v", iss.URL, iss)
 		}
 	}
-	if len(wp.Issues) != 2 || wp.Issues[0].Title != "a" || len(wp.Tasks) != 1 {
+	if len(wp.Issues) != 2 || wp.Issues[0].Title != "a" || wp.Slug != "keep" {
 		t.Errorf("worktree lost data: %+v", wp)
 	}
 	trash := filepath.Join(defaultWorkDir, trashDirName, "cloud", "probe-"+stamp, workDirName, metaFileName)

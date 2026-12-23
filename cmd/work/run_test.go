@@ -108,7 +108,7 @@ func TestJobPaths(t *testing.T) {
 	if err != nil || s != "/w/.work/deploy.sh" || l != "/w/.work/deploy.log" {
 		t.Fatalf("got %q %q %v", s, l, err)
 	}
-	for _, bad := range []string{"", "a/b", "..", ".", "../x"} {
+	for _, bad := range []string{"", "a/b", "..", ".", "../x", ".x", "a b"} {
 		if _, _, err := jobPaths("/w/.work", bad); err == nil {
 			t.Errorf("jobPaths(%q) accepted, want error", bad)
 		}

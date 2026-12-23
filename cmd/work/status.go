@@ -96,9 +96,8 @@ func statusStyle(s statusKind) *pterm.Style {
 	return pterm.NewStyle(pterm.FgWhite)
 }
 
-// printPlanStatus renders p to w: a status-colored title line,
-// a bullet list of tasks (always open-colored — tasks in tasks[] are
-// open by definition), and issue/PR sections with per-item colors and
+// printPlanStatus renders p to w: a status-colored title line, then
+// issue/PR sections with per-item colors and
 // URLs on their own uncolored lines so they can be copied. Checklists
 // follow each URL: deliverables, then change items, then deploy items. An
 // issue listed in stubs is labelled with its stub, where its checklist
@@ -111,30 +110,6 @@ func printPlanStatus(w io.Writer, p plan, stubs map[string]string) error {
 		title = "(untitled)"
 	}
 	fmt.Fprintln(w, st.Sprintf("%s %s", statusIcon(p.Status), title))
-
-	if len(p.Tasks) > 0 {
-		openStyle := statusStyle(statusOpen)
-		items := make([]pterm.BulletListItem, 0, len(p.Tasks))
-		for _, t := range p.Tasks {
-			line := strings.SplitN(strings.TrimSpace(t), "\n", 2)[0]
-			if line == "" {
-				continue
-			}
-			items = append(items, pterm.BulletListItem{
-				Level:       0,
-				Text:        line,
-				TextStyle:   openStyle,
-				BulletStyle: openStyle,
-			})
-		}
-		if len(items) > 0 {
-			list, err := pterm.DefaultBulletList.WithItems(items).Srender()
-			if err != nil {
-				return err
-			}
-			fmt.Fprint(w, list)
-		}
-	}
 
 	if len(p.Issues) > 0 {
 		fmt.Fprintln(w)
@@ -177,10 +152,6 @@ func printPlanStatus(w io.Writer, p plan, stubs map[string]string) error {
 // passed through escapeUnsafe, since plans and GitHub supply them.
 func escapePlanText(p plan) plan {
 	p.Title = escapeUnsafe(p.Title)
-	p.Tasks = slices.Clone(p.Tasks)
-	for i := range p.Tasks {
-		p.Tasks[i] = escapeUnsafe(p.Tasks[i])
-	}
 	issues := make([]Issue, len(p.Issues))
 	for i, iss := range p.Issues {
 		iss.Title, iss.URL = escapeUnsafe(iss.Title), escapeUnsafe(iss.URL)

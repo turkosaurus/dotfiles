@@ -211,8 +211,8 @@ func TestRunDryRunWritesNothing(t *testing.T) {
 }
 
 func TestStatusEscapesPlanText(t *testing.T) {
-	p := plan{Title: "t\x1b]0;x\x07", Status: statusOpen, Tasks: []string{"a‮b"},
-		Issues: []Issue{{URL: fsIssue, Title: "i\r", Deliverable: []deliverable{{Text: "d\x1b"}}}}}
+	p := plan{Title: "t\x1b]0;x\x07", Status: statusOpen,
+		Issues: []Issue{{URL: fsIssue, Title: "i\r‮b", Deliverable: []deliverable{{Text: "d\x1b"}}}}}
 	var out bytes.Buffer
 	if err := printPlanStatus(&out, p, nil); err != nil {
 		t.Fatal(err)

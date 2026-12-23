@@ -29,14 +29,14 @@ func TestUnmigratedReportedAndUntouched(t *testing.T) {
 	}
 	var out bytes.Buffer
 	reportUnmigrated(&out, wts)
-	if !strings.Contains(out.String(), "cloud:old: unmigrated: run the one-shot migrate") {
+	if !strings.Contains(out.String(), "cloud:old: unmigrated: run ~/w/.work-migrate.sh") {
 		t.Errorf("report = %q", out.String())
 	}
 	if broken, err := findBrokenPlans(); err != nil || len(broken) != 0 {
 		t.Errorf("findBrokenPlans read the legacy plan: %+v, %v", broken, err)
 	}
 	noGitHub(t, nil)
-	if err := footerSync(&out, []string{dir}, newFakeStore(nil), nil); err != nil {
+	if _, err := footerFetch(&out, []string{dir}, newFakeStore(nil), nil); err != nil {
 		t.Fatal(err)
 	}
 	if after, err := os.ReadFile(legacy); err != nil || !bytes.Equal(after, data) {

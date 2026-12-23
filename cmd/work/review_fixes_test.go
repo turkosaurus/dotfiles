@@ -46,8 +46,8 @@ func TestFoldThenAutoClose(t *testing.T) {
 	removeWorktree = func(worktree) error { removed++; return nil }
 
 	var out bytes.Buffer
-	if err := footerSync(&out, []string{wt.Path}, newFakeStore(map[string]string{fsIssue: ""}), nil); err != nil {
-		t.Fatalf("footerSync: %v", err)
+	if _, err := footerFetch(&out, []string{wt.Path}, newFakeStore(map[string]string{fsIssue: ""}), nil); err != nil {
+		t.Fatalf("footerFetch: %v", err)
 	}
 	if !strings.Contains(out.String(), "folded "+fsIssue) {
 		t.Errorf("not folded: %q", out.String())
@@ -128,14 +128,5 @@ func TestHomeWarnings(t *testing.T) {
 	homeWarnings(&out, metaPath(stub))
 	if out.Len() != 0 {
 		t.Errorf("stub warned: %q", out.String())
-	}
-}
-
-func TestPendingLinePlural(t *testing.T) {
-	if got := pendingLine(1); got != "1 footer push pending: work push" {
-		t.Errorf("pendingLine(1) = %q", got)
-	}
-	if got := pendingLine(3); got != "3 footer pushes pending: work push" {
-		t.Errorf("pendingLine(3) = %q", got)
 	}
 }

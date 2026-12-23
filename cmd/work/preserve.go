@@ -31,8 +31,8 @@ func stubIssue(p plan) (Issue, bool) {
 }
 
 // mergeIntoStub folds src into the stub for its first issue, creating the
-// stub with status and src's due date when missing. tasks[] are deduplicated
-// by exact string, the slug is taken only when the stub has none, the
+// stub with status and src's due date when missing. The slug is taken
+// only when the stub has none, the
 // stub's issue gains src's checklist (see unionChecklist), other issues
 // are appended bare with their checklists homed in their own stubs, and
 // PRs are appended by URL. src's file is never written. Returns the stub dir.
@@ -60,11 +60,6 @@ func mergeIntoStub(src plan, status statusKind) (string, error) {
 		return "", fmt.Errorf("merge into stub: %w", err)
 	}
 	before := jsonTree(sp)
-	for _, t := range src.Tasks {
-		if !slices.Contains(sp.Tasks, t) {
-			sp.Tasks = append(sp.Tasks, t)
-		}
-	}
 	if sp.Slug == "" {
 		sp.Slug = src.Slug
 	}
@@ -230,45 +225,47 @@ func copyFile(src, dst string) error {
 
 // preservePending runs before every worktree removal. It copies the
 // worktree's .work/, legacy plan.toml, and plan.md to ~/w/.trash whenever
-// any exists, whatever the plan holds and even when it fails to parse. Then,
-// when mergeTasks is set and a readable plan has pending tasks[] and an
-// issue, tasks[] are merged into that issue's stub (created if missing).
-// Returns the stub dir and the trash dir ("" when not used). A failed copy
-// is returned as an error before anything is merged; callers must not
-// remove the worktree then.
-func preservePending(wt worktree, mergeTasks bool) (stub, trash string, err error) {
-	trash, err = backupToTrash(wt)
-	if err != nil {
-		return "", "", err
+// any exists, whatever the plan holds and even when it fails to parse.
+// Returns the trash dir ("" when there was nothing to copy). On error
+// callers must not remove the worktree.
+func preservePending(wt worktree) (string, error) {
+	return backupToTrash(wt)
+}
+
+// hasToDos reports whether p holds checklist items: issue deliverables
+// or change/deploy items on an issue or PR.
+func hasToDos(p plan) bool {
+	for _, iss := range p.Issues {
+		if hasChecklist(iss) {
+			return true
+		}
 	}
-	if !mergeTasks {
-		return "", trash, nil
+	for _, pr := range p.PRs {
+		if len(pr.Change) > 0 || len(pr.Deploy) > 0 {
+			return true
+		}
 	}
-	p, rerr := readPlan(planPathFor(wt.Path))
-	if rerr != nil || len(p.Tasks) == 0 {
-		return "", trash, nil
-	}
-	if _, ok := stubIssue(p); !ok {
-		return "", trash, nil
-	}
-	status := p.Status
-	// Pending work on a closed plan is still live work.
-	if status == statusClosed || status == "" {
-		status = statusWorking
-	}
-	stub, err = mergeIntoStub(p, status)
-	if err != nil {
-		return "", trash, err
-	}
-	return stub, trash, nil
+	return false
 }
 
 // preserveStale copies a non-git leftover dir's .work/ and plan to
-// ~/w/.trash when it holds pending tasks, then removes its plan files so
-// repeat syncs don't copy it again. Returns the trash dir, or "".
-func preserveStale(wt worktree) (string, error) {
+// ~/w/.trash when it holds checklist items, then removes its plan files
+// so repeat syncs don't copy it again. Returns the trash dir, or "".
+// staleNeedsBackup reports whether a stale dir's plan files must be
+// copied to .trash before the rm -rf that sync suggests: always when
+// the plan cannot be read (its content is unknown), else when it holds
+// checklist items.
+func staleNeedsBackup(wt worktree) bool {
 	p, err := readPlan(planPathFor(wt.Path))
-	if err != nil || len(p.Tasks) == 0 {
+	if err != nil {
+		_, statErr := os.Stat(planPathFor(wt.Path))
+		return statErr == nil
+	}
+	return hasToDos(p)
+}
+
+func preserveStale(wt worktree) (string, error) {
+	if !staleNeedsBackup(wt) {
 		return "", nil
 	}
 	dest, err := backupToTrash(wt)

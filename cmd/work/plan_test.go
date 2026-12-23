@@ -215,7 +215,6 @@ func TestPlanRoundtripStructural(t *testing.T) {
 	// schema drift (adding a struct field without a toml tag, e.g.).
 	in := plan{
 		Title: "t",
-		Tasks: []string{"a", "b"},
 		Issues: []Issue{
 			{URL: "https://x", Title: "x"},
 		},
@@ -224,21 +223,16 @@ func TestPlanRoundtripStructural(t *testing.T) {
 		},
 	}
 	compact := compactPlan(in)
-	if !reflect.DeepEqual(compact.Tasks, in.Tasks) {
-		t.Errorf("tasks changed: %+v vs %+v", compact.Tasks, in.Tasks)
-	}
 	if len(compact.Issues) != 1 || compact.Issues[0].URL != "https://x" {
 		t.Errorf("issue lost during compact: %+v", compact.Issues)
 	}
 }
 
 func TestPlanChecklistRoundTrip(t *testing.T) {
-	// Tasks marshals as `tasks = []`, so it comes back non-nil.
 	in := plan{
 		Title:  "t",
 		Status: statusWorking,
 		Slug:   "probe",
-		Tasks:  []string{},
 		Issues: []Issue{{
 			URL:   "https://github.com/o/r/issues/1",
 			Title: "issue",
@@ -300,7 +294,6 @@ func splitFixture(dir string) plan {
 	return plan{
 		Title:  "t",
 		Status: statusWorking,
-		Tasks:  []string{"do it"},
 		Issues: []Issue{{URL: "https://github.com/o/r/issues/1", Title: "i"}},
 		PRs: []PR{
 			{URL: "https://github.com/o/r/pull/1", Title: "one"},
@@ -568,51 +561,6 @@ func TestReviewEmptyURL(t *testing.T) {
 	}
 }
 
-func TestTasksWrittenAsLiteralBlocks(t *testing.T) {
-	for _, name := range []string{legacyPlanFileName, "meta"} {
-		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
-			p := defaultPlan("t")
-			p.Path = filepath.Join(dir, legacyPlanFileName)
-			if name == "meta" {
-				p.Path = metaPath(dir)
-			}
-			p.Tasks = []string{
-				"single line",
-				"rename x -> count\nUpdate Store.Add so the loop counter is named\n",
-				"no trailing newline\nsecond line",
-				"has '''quotes'''\ninside",
-				"ctrl \x01 char\nhere",
-			}
-			if err := writePlan(p); err != nil {
-				t.Fatalf("write: %v", err)
-			}
-			data, err := os.ReadFile(p.Path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			got := string(data)
-			for _, want := range []string{
-				"'''\nrename x -> count\nUpdate Store.Add so the loop counter is named\n''',\n",
-				"'''\nno trailing newline\nsecond line''',\n",
-				`"has '''quotes'''\ninside"`,
-				`"ctrl \u0001 char\nhere"`,
-			} {
-				if !strings.Contains(got, want) {
-					t.Errorf("file lacks %q:\n%s", want, got)
-				}
-			}
-			back, err := readPlan(p.Path)
-			if err != nil {
-				t.Fatalf("read: %v", err)
-			}
-			if !reflect.DeepEqual(back.Tasks, p.Tasks) {
-				t.Errorf("tasks round trip:\n got  %q\n want %q", back.Tasks, p.Tasks)
-			}
-		})
-	}
-}
-
 func TestCommentFieldsMultiline(t *testing.T) {
 	dir := t.TempDir()
 	p := splitFixture(dir)
@@ -651,38 +599,6 @@ func TestCommentFieldsMultiline(t *testing.T) {
 	}
 	if !strings.Contains(string(review), "\"\"\"\nfirst step\nsecond step\"\"\"") {
 		t.Errorf("review.toml lacks a multi-line plan:\n%s", review)
-	}
-}
-
-func TestReadHandWrittenLiteralTasks(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, legacyPlanFileName)
-	body := "title = 'x'\nstatus = 'open'\ntasks = [\n    '''\n    rename x -> count\n    Update Store.Add so the loop counter is named\n    ''',\n    'short',\n]\n"
-	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	p, err := readPlan(path)
-	if err != nil {
-		t.Fatalf("read: %v", err)
-	}
-	want := []string{
-		"    rename x -> count\n    Update Store.Add so the loop counter is named\n    ",
-		"short",
-	}
-	if !reflect.DeepEqual(p.Tasks, want) {
-		t.Fatalf("tasks = %q, want %q", p.Tasks, want)
-	}
-	// Writing it back keeps the values and the literal style.
-	if err := writePlan(p); err != nil {
-		t.Fatal(err)
-	}
-	back, err := readPlan(path)
-	if err != nil || !reflect.DeepEqual(back.Tasks, want) {
-		t.Errorf("rewrite changed tasks: %q, %v", back.Tasks, err)
-	}
-	data, _ := os.ReadFile(path)
-	if !strings.Contains(string(data), "'''\n    rename x -> count\n") {
-		t.Errorf("rewrite lost the literal block:\n%s", data)
 	}
 }
 

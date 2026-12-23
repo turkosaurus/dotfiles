@@ -6,10 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/pelletier/go-toml/v2"
@@ -18,8 +16,7 @@ import (
 // legacyPRHeader matches `[pr]` on its own line — the old single-table shape.
 // upgradeLegacyPR rewrites it to `[[pr]]` so the field can unmarshal as []PR.
 // Guard: if the file already contains `[[pr]]`, migration is skipped; this
-// avoids rewriting `[pr]` occurrences inside multi-line string literals like
-// `tasks[]` blocks.
+// avoids rewriting `[pr]` occurrences inside multi-line string literals.
 var legacyPRHeader = regexp.MustCompile(`(?m)^\[pr\]$`)
 
 func upgradeLegacyPR(data []byte) []byte {
@@ -131,12 +128,13 @@ const (
 	metaFileName                   = "meta.toml"
 	reviewFileName                 = "review.toml"
 	legacyPlanFileName             = "plan.toml"
-	// legacyTaskDirName is ~/w/t, where abandoned task files live. It is
-	// never listed or read.
-	legacyTaskDirName = "t"
 	planFileMode       os.FileMode = 0o644
 	workDirMode        os.FileMode = 0o755
 )
+
+// legacyTaskDirName is ~/w/t, where abandoned task files live. It is
+// never listed or read.
+const legacyTaskDirName = "t"
 
 type plan struct {
 	Title  string     `toml:"title" json:"title"`
@@ -144,12 +142,11 @@ type plan struct {
 	Due    time.Time  `toml:"due,omitempty" json:"due,omitzero"`
 	Slug   string     `toml:"slug,omitempty" json:"slug,omitempty"`
 	// Repo is recorded on stubs only: where `work .` last branched.
-	Repo   string   `toml:"repo,omitempty" json:"repo,omitempty"`
-	Tasks  []string `toml:"tasks" json:"tasks"`
-	Slack  slack    `toml:"slack" json:"slack"`
-	Issues []Issue  `toml:"issue" json:"issue"`
-	PRs    []PR     `toml:"pr" json:"pr"`
-	Path   string   `toml:"path" json:"-"` // path to plan
+	Repo   string  `toml:"repo,omitempty" json:"repo,omitempty"`
+	Slack  slack   `toml:"slack" json:"slack"`
+	Issues []Issue `toml:"issue" json:"issue"`
+	PRs    []PR    `toml:"pr" json:"pr"`
+	Path   string  `toml:"path" json:"-"` // path to plan
 
 	broken bool      `toml:"-"` // in-memory only: true if this plan couldn't be parsed
 	mtime  time.Time `toml:"-"` // in-memory only: file mtime, used for age display
@@ -256,7 +253,7 @@ func planGlob() ([]string, error) {
 }
 
 // errUnmigrated refuses a dir that still has only a legacy plan.toml.
-var errUnmigrated = errors.New("unmigrated: run the one-shot migrate")
+var errUnmigrated = errors.New("unmigrated: run ~/w/.work-migrate.sh")
 
 // isUnmigrated reports whether dir has a legacy plan.toml and no
 // .work/meta.toml. Such a dir is reported, never read or written.
@@ -332,6 +329,9 @@ func readPlan(planPath string) (plan, error) {
 	if err := toml.Unmarshal(data, &p); err != nil {
 		return plan{}, &planFileError{planPath, fmt.Errorf("parse plan %q: %w", planPath, err)}
 	}
+	if err := checkNoTasks(data); err != nil {
+		return plan{}, &planFileError{planPath, fmt.Errorf("plan %q: %w", planPath, err)}
+	}
 	// The file's own actual location wins over any stored `path` field —
 	// files can be moved, and the on-disk location is ground truth.
 	p.Path = planPath
@@ -344,6 +344,26 @@ func readPlan(planPath string) (plan, error) {
 		}
 	}
 	return p, nil
+}
+
+// errTasks refuses a plan that still holds tasks[]: plan has no field for
+// them, so any write would drop them.
+var errTasks = errors.New("tasks[] is no longer supported: run ~/w/.work-migrate.sh, or move each task into a deliverable or change item")
+
+// checkNoTasks returns errTasks when data has a non-empty top-level tasks
+// array. An empty one (every plan written before tasks were dropped has
+// `tasks = []`) holds nothing to lose. Other unknown keys stay ignored.
+func checkNoTasks(data []byte) error {
+	var legacy struct {
+		Tasks []any `toml:"tasks"`
+	}
+	if err := toml.Unmarshal(data, &legacy); err != nil {
+		return errTasks // tasks is there, but not an array
+	}
+	if len(legacy.Tasks) > 0 {
+		return errTasks
+	}
+	return nil
 }
 
 // attachReview reads review.toml at reviewPath, when present, into p's
@@ -448,87 +468,8 @@ func writePlanFile(p plan, absPath string) error {
 	if err != nil {
 		return fmt.Errorf("marshal plan: %w", err)
 	}
-	data = literalTasks(data)
 	if err := os.WriteFile(absPath, data, planFileMode); err != nil {
 		return fmt.Errorf("write plan %q: %w", absPath, err)
 	}
 	return nil
-}
-
-// literalTasks rewrites the top-level tasks array in marshalled plan data so
-// that multi-line tasks are TOML multi-line literal strings, readable and
-// diffable, instead of one line of \n escapes:
-//
-//	tasks = [
-//	    'one line',
-//	    '''
-//	first line
-//	second line
-//	''',
-//	]
-//
-// The content is written verbatim, so the closing quotes sit on their own
-// line exactly when the task ends with a newline. Tasks containing three
-// single quotes or control characters other than newline and tab keep
-// go-toml's escaped form. The result must unmarshal to the same plan as
-// data; otherwise data is returned unchanged.
-func literalTasks(data []byte) []byte {
-	var orig plan
-	if err := toml.Unmarshal(data, &orig); err != nil {
-		return data
-	}
-	if !slices.ContainsFunc(orig.Tasks, literalOK) {
-		return data
-	}
-	lines := strings.SplitAfter(string(data), "\n")
-	at := -1
-	for i, l := range lines {
-		if strings.HasPrefix(l, "[") {
-			break // tables start: tasks is a top-level key before them
-		}
-		if strings.HasPrefix(l, "tasks = [") {
-			at = i
-			break
-		}
-	}
-	if at < 0 {
-		return data
-	}
-	var b strings.Builder
-	b.WriteString("tasks = [\n")
-	for _, t := range orig.Tasks {
-		if literalOK(t) {
-			b.WriteString("    '''\n" + t + "''',\n")
-			continue
-		}
-		enc, err := toml.Marshal(struct {
-			V string `toml:"v"`
-		}{t})
-		if err != nil {
-			return data
-		}
-		b.WriteString("    " + strings.TrimSuffix(strings.TrimPrefix(string(enc), "v = "), "\n") + ",\n")
-	}
-	b.WriteString("]\n")
-	lines[at] = b.String()
-	out := []byte(strings.Join(lines, ""))
-	var back plan
-	if err := toml.Unmarshal(out, &back); err != nil || !reflect.DeepEqual(back, orig) {
-		return data
-	}
-	return out
-}
-
-// literalOK reports whether task t should be, and can be, written as a
-// multi-line literal string.
-func literalOK(t string) bool {
-	if !strings.Contains(t, "\n") || strings.Contains(t, "'''") {
-		return false
-	}
-	for _, r := range t {
-		if r != '\n' && r != '\t' && (r < 0x20 || r == 0x7f) {
-			return false
-		}
-	}
-	return true
 }

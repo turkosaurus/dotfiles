@@ -276,7 +276,7 @@ func filterByStatus(items []inventoryItem, set map[statusKind]bool) []inventoryI
 
 // loadInventory returns worktrees and/or issue stubs per the flags, one
 // item per directory; expandPRs splits worktrees into one row per PR for
-// display. Legacy task files under ~/w/t are not read. Callers
+// display. Nothing under ~/w/t is read. Callers
 // apply status/sprint filters via filterInventory (or applySprintFilter
 // directly for callers without status filters) so composition rules
 // stay uniform. See filterInventory for the -s union/intersect logic.
@@ -371,8 +371,8 @@ func itemDueAndMtime(it inventoryItem) (time.Time, time.Time) {
 	return time.Time{}, time.Time{}
 }
 
-// runList renders a unified table of worktrees + tasks.
-// Type flags (--tasks/--worktrees) narrow by kind; status flags
+// runList renders a unified table of worktrees and issue stubs.
+// Type flags (-t stubs, -b worktrees) narrow by kind; status flags
 // (-o/-w/-W/-c) narrow by status.
 func runList(c *listCmd) error {
 	if wts, err := listWorktrees(); err == nil {

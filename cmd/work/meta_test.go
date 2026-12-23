@@ -150,9 +150,9 @@ func TestMetaPutRejects(t *testing.T) {
 }
 
 func TestReceiptsRemove(t *testing.T) {
-	old := plan{Tasks: []string{"a", "b"}}
-	got := receipts(old, plan{Tasks: []string{"a"}})
-	want := []string{"target=tasks[1]\naction=remove"}
+	old := plan{Issues: []Issue{{URL: "a"}, {URL: "b"}}}
+	got := receipts(old, plan{Issues: []Issue{{URL: "a"}}})
+	want := []string{"target=issue[1]\naction=remove"}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Errorf("receipts = %q, want %q", got, want)
 	}

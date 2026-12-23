@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -214,16 +215,44 @@ func readJob(dir, job string) ([]byte, error) {
 }
 
 // footerJobsError reports a job in items whose script exists but that
-// readJob refuses to read.
+// readJob refuses to read, or that holds a footer delimiter, which would
+// let the script reshape the footer around it.
 func footerJobsError(dir string, lists ...[]item) error {
 	for _, items := range lists {
 		for _, it := range items {
 			for _, job := range it.Jobs {
-				if _, err := readJob(dir, job); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				data, err := readJob(dir, job)
+				if errors.Is(err, fs.ErrNotExist) {
+					continue
+				}
+				if err != nil {
 					return fmt.Errorf("job %q: %w", job, err)
+				}
+				if bytes.Contains(data, []byte(footerOpen)) || bytes.Contains(data, []byte(footerClose)) {
+					return fmt.Errorf("job %q: script contains a footer delimiter", job)
 				}
 			}
 		}
+	}
+	return nil
+}
+
+// splicedFooterError is the last check before an update is queued: body
+// with footer spliced in must hold exactly one well-formed footer block,
+// equal to footer, or none when footer is "".
+func splicedFooterError(body, footer string) error {
+	spliced, err := spliceFooter(body, footer)
+	if err != nil {
+		return err
+	}
+	got, found, err := extractFooter(spliced)
+	switch {
+	case err != nil:
+		return fmt.Errorf("spliced body: %w", err)
+	case footer == "" && !found:
+		return nil
+	case !found || got != normalizeEOL(footer):
+		return errors.New("spliced body does not hold exactly the rendered footer")
 	}
 	return nil
 }

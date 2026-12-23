@@ -495,13 +495,14 @@ func TestFooterSyncPullsOnly(t *testing.T) {
 	}
 	store := newFakeStore(map[string]string{fsIssue: remote})
 	var out bytes.Buffer
-	if err := footerSync(&out, []string{dir}, store, nil); err != nil {
-		t.Fatalf("footerSync: %v", err)
+	pushes, err := footerFetch(&out, []string{dir}, store, nil)
+	if err != nil {
+		t.Fatalf("footerFetch: %v", err)
 	}
 	if len(store.sets) != 0 {
-		t.Errorf("sync wrote to GitHub: %v", store.sets)
+		t.Errorf("fetch wrote to GitHub: %v", store.sets)
 	}
-	if !strings.Contains(out.String(), "1 footer push pending: work push") {
+	if len(pushes) != 1 {
 		t.Errorf("output = %q", out.String())
 	}
 	back, err := readPlan(metaPath(dir))
@@ -559,7 +560,7 @@ func TestSyncFootersCRLFRemoteInSync(t *testing.T) {
 	}
 }
 
-func TestFooterSyncThenPush(t *testing.T) {
+func TestFooterFetchThenUpdate(t *testing.T) {
 	tempWorkDir(t)
 	noGitHub(t, nil)
 	stub, _ := stubWith(t, deliverable{Text: "runbook"})
@@ -569,21 +570,22 @@ func TestFooterSyncThenPush(t *testing.T) {
 		PRs:    []PR{{URL: fsPR, State: "OPEN", Change: []item{{Action: "retry"}}}},
 	})
 
-	// work sync: nothing pushed, both pending.
+	// Fetch: nothing written, both pending.
 	store := newFakeStore(map[string]string{fsIssue: "", fsPR: ""})
 	var out bytes.Buffer
-	if err := footerSync(&out, []string{stub, wt}, store, nil); err != nil {
+	pushes, err := footerFetch(&out, []string{stub, wt}, store, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if len(store.sets) != 0 || !strings.Contains(out.String(), "2 footer pushes pending: work push") {
-		t.Errorf("sets=%v out=%q", store.sets, out.String())
+	if len(store.sets) != 0 || len(pushes) != 2 {
+		t.Errorf("sets=%v pending=%d", store.sets, len(pushes))
 	}
 
-	// work push: one combined confirmation, then both pushed.
+	// Update step: one combined confirmation, then both written.
 	calls := 0
 	var summary string
 	out.Reset()
-	if err := footerPush(&out, []string{stub, wt}, store, true, func(s string) bool {
+	if err := updateAll(t, &out, []string{stub, wt}, store, func(s string) bool {
 		calls++
 		summary = s
 		return true
@@ -608,7 +610,7 @@ func TestFooterSyncPullsAndWrites(t *testing.T) {
 	remote := renderIssueFooter(Issue{Deliverable: []deliverable{{Text: "a", Done: true}}}, stub)
 	store := newFakeStore(map[string]string{fsIssue: remote})
 	var out bytes.Buffer
-	if err := footerSync(&out, []string{stub}, store, nil); err != nil {
+	if _, err := footerFetch(&out, []string{stub}, store, nil); err != nil {
 		t.Fatal(err)
 	}
 	back, err := readPlan(metaPath(stub))
@@ -629,10 +631,22 @@ func TestFooterSyncSharedStubOnce(t *testing.T) {
 	}
 	store := newFakeStore(map[string]string{fsIssue: ""})
 	var out bytes.Buffer
-	if err := footerPush(&out, dirs, store, true, yes); err != nil {
+	if err := updateAll(t, &out, dirs, store, yes); err != nil {
 		t.Fatal(err)
 	}
 	if store.reads[fsIssue] != 2 || !reflect.DeepEqual(store.sets, []string{fsIssue}) {
 		t.Errorf("reads=%d sets=%v out=%q", store.reads[fsIssue], store.sets, out.String())
 	}
+}
+
+// updateAll collects the pending updates for dirs and offers them as
+// work sync does on a terminal without --yes.
+func updateAll(t *testing.T, w io.Writer, dirs []string, store bodyStore, confirm func(string) bool) error {
+	t.Helper()
+	var rep footerReport
+	pushes, err := collectFooters(dirs, store, nil, &rep)
+	if err != nil {
+		return err
+	}
+	return offerUpdates(w, pushes, store, true, false, confirm)
 }

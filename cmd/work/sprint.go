@@ -14,7 +14,7 @@ import (
 )
 
 // sprintFetchResult carries the items pre-fetched from GitHub plus the
-// config context needed to reconcile them. Used by runSyncAll to overlap
+// config context needed to reconcile them. Used by fetchAll to overlap
 // the sprint fetch with the worktree loop.
 type sprintFetchResult struct {
 	items    []projectItem
@@ -24,7 +24,7 @@ type sprintFetchResult struct {
 }
 
 // fetchSprint reads config, resolves assignees, and fetches project items.
-// Split out from reconcileSprint so runSyncAll can overlap the fetch with
+// Split out from reconcileSprint so fetchAll can overlap the fetch with
 // the worktree loop. onFirstReply, when set, is invoked once the very
 // first search page returns — useful for driving a 3-tick progress bar
 // where the first tick means "server started responding".
@@ -61,7 +61,7 @@ func fetchSprint(onFirstReply func()) sprintFetchResult {
 }
 
 // reconcileSprint applies the fetched items to local plans: creates new
-// tasks for untracked URLs and updates status on tracked ones. All disk
+// stubs for untracked URLs and updates status on tracked ones. All disk
 // writes happen here, so callers should ensure any concurrent goroutine
 // touching the same plans has completed before invoking.
 //
@@ -77,8 +77,8 @@ type sprintOutput struct {
 // table by sprintOutput.flush() — always labeled "sprint (proposed)"
 // since it precedes the confirm.
 type reconcileStats struct {
-	created, updated, skipped, blocked, total int
-	ignoredByCol                              map[string]int
+	created, updated, skipped, total int
+	ignoredByCol                     map[string]int
 	// disabled means no sync happened (no project_url, empty status_fields, etc.)
 	disabled bool
 }
@@ -142,17 +142,16 @@ func planSprint(r sprintFetchResult, dryRun bool) (sprintOutput, []sprintAction,
 	}
 
 	var actions []sprintAction
-	var created, updated, skipped, blocked int
+	var created, updated, skipped int
 	ignoredByCol := map[string]int{}
 	for _, it := range items {
 		if it.Content.URL == "" {
 			continue
 		}
 		// GitHub-closed issues override the column mapping. If we have a
-		// local plan tracking it, force target = closed (and let the block
-		// caveat handle plans with pending tasks[]). If we don't have a
-		// local plan, skip — no point creating a task for something already
-		// done on the server.
+		// local plan tracking it, force target = closed. If we don't have
+		// a local plan, skip — no point creating a stub for something
+		// already done on the server.
 		var target statusKind
 		var ok bool
 		if it.Closed {
@@ -219,11 +218,6 @@ func planSprint(r sprintFetchResult, dryRun bool) (sprintOutput, []sprintAction,
 				skipped++
 				continue
 			}
-			if target == statusClosed && len(p.Tasks) > 0 {
-				out.warn("keeping open %s (%d task(s) remain)", label, len(p.Tasks))
-				blocked++
-				continue
-			}
 			note := fmt.Sprintf("%s → %s", p.Status, target)
 			if dueDrifted {
 				note += fmt.Sprintf(", due → %s", it.SprintEnd.Format("2006-01-02"))
@@ -278,7 +272,6 @@ func planSprint(r sprintFetchResult, dryRun bool) (sprintOutput, []sprintAction,
 		created:      created,
 		updated:      updated,
 		skipped:      skipped,
-		blocked:      blocked,
 		total:        len(items),
 		ignoredByCol: ignoredByCol,
 	}
@@ -390,7 +383,6 @@ func renderSprintTable(s reconcileStats) {
 		{"created", strconv.Itoa(s.created)},
 		{"updated", strconv.Itoa(s.updated)},
 		{"unchanged", strconv.Itoa(s.skipped)},
-		{"kept open (has tasks)", strconv.Itoa(s.blocked)},
 		{"ignored", strconv.Itoa(ignored)},
 	}
 	// Per-column ignored breakdown is noise for the common case; only
@@ -411,8 +403,8 @@ func renderSprintTable(s reconcileStats) {
 }
 
 // planLabel returns a human-friendly identifier for a plan — its title if
-// set, falling back to the relative path (matches how tasks are labeled
-// on creation and mirrors the picker's Name column).
+// set, falling back to the relative path (mirrors the picker's Name
+// column).
 func planLabel(p plan) string {
 	if p.Title != "" {
 		return p.Title

@@ -31,15 +31,13 @@ stale_after = "14d"
 source = ""
 # Where worktrees live (created by 'work new .'). Default: ~/w.
 worktrees = "~/w"
-# Where tasks live. Default: <worktrees>/t.
-tasks = "~/w/t"
 # Where your clones live (informational, for now). Default: ~/p.
 repos = "~/p"
 # Prefix for branches made from a stub's slug, e.g. "jay-"; empty for none.
 branch_prefix = ""
 
 [sprint]
-# GitHub project board to pull tasks from on every 'work sync'.
+# GitHub project board to pull issues from on every 'work sync'.
 # Leave empty to disable sprint sync.
 project_url = ""
 
@@ -134,8 +132,7 @@ type pathConfig struct {
 	// Worktrees is where `work new .` moves branches into.
 	// Default: ~/w.
 	Worktrees string `toml:"worktrees"`
-	// Tasks was where per-status task files lived. Ignored; kept so old
-	// configs still load.
+	// Tasks is an old key, ignored; kept so old configs still load.
 	Tasks string `toml:"tasks"`
 	// Repos is where the user's clones live. Purely informational
 	// today — reserved for future use (e.g. auto-discovery of repos

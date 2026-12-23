@@ -17,9 +17,8 @@ import (
 
 // runSprintOnly is the fallback for `work sync` invoked from a directory
 // outside any managed worktree. It skips the worktree sync leg (there's
-// nothing to sync) and just runs the sprint fetch + reconcile + task
-// location reconcile. Useful when you're in ~/w/t/ hand-editing tasks
-// and want a resync without having to cd back to a branch.
+// nothing to sync) and just runs the sprint fetch + reconcile, so a
+// resync works without having to cd back to a branch.
 func runSprintOnly(dryRun bool) error {
 	spinner, _ := pterm.DefaultSpinner.WithText("syncing sprint").Start()
 	sprintRes := fetchSprint(nil)
@@ -72,29 +71,55 @@ func runSprintOnly(dryRun bool) error {
 	return nil
 }
 
-func runSync(args *syncCmd) error {
-	if args.All {
-		return runSyncAll(args.DryRun)
+// runSync is `work sync`: fetch from GitHub, then offer the pending
+// footer updates (see offerUpdates). When it cannot ask (no terminal, or
+// --yes) it warns, writes nothing to GitHub, and still succeeds.
+func runSync(c *syncCmd) error {
+	pushes, err := fetch(c.All, c.DryRun)
+	if uerr := offerUpdates(os.Stdout, livePushes(pushes), ghBodyStore{}, stdinIsTerminal(), confirmYes,
+		footerConfirm(os.Stdout)); uerr != nil {
+		pterm.Warning.Printfln("%v", uerr)
 	}
+	return err
+}
+
+// fetch refreshes the current worktree or stub, or with all every one,
+// from GitHub, and returns the GitHub updates its footer pass left
+// pending. dryRun writes nothing.
+func fetch(all, dryRun bool) ([]pendingPush, error) {
+	var pushes []pendingPush
+	var err error
+	if all {
+		err = fetchAll(dryRun, &pushes)
+	} else {
+		err = fetchOne(dryRun, &pushes)
+	}
+	return pushes, err
+}
+
+// fetchOne is fetch for the worktree or stub holding cwd.
+func fetchOne(dryRun bool, pushes *[]pendingPush) error {
 
 	// Single-sync uses the managed worktree containing cwd (~/w/<repo>/<branch>),
 	// not `git rev-parse --show-toplevel` (which would land at an arbitrary
 	// git root outside ~/w). When cwd isn't inside a managed worktree we
-	// still want sprint sync + task reconcile to run, so degrade to
+	// still want sprint sync to run, so degrade to
 	// "sprint-only" instead of erroring out.
 	wt, wtErr := currentWorktree()
 	if wtErr != nil {
 		log.Debug("not inside a worktree; skipping worktree sync", log.Args("err", wtErr))
-		return runSprintOnly(args.DryRun)
+		return runSprintOnly(dryRun)
 	}
 	// An issue stub has no git to sync; it holds its issue's footer.
 	if wt.Stub {
-		if !args.DryRun {
-			if err := footerSync(os.Stdout, []string{wt.Path}, ghBodyStore{}, nil); err != nil {
+		if !dryRun {
+			ps, err := footerFetch(os.Stdout, []string{wt.Path}, ghBodyStore{}, nil)
+			if err != nil {
 				pterm.Warning.Printfln("footers %s: %v", wt, err)
 			}
+			*pushes = append(*pushes, ps...)
 		}
-		return runSprintOnly(args.DryRun)
+		return runSprintOnly(dryRun)
 	}
 
 	created, err := ensurePlanFile(wt.Path, wt.String(), wt.Branch)
@@ -137,9 +162,9 @@ func runSync(args *syncCmd) error {
 	sprintCh := make(chan sprintFetchResult, 1)
 	go func() { sprintCh <- fetchSprint(nil) }()
 
-	res := syncRoot(wt.Path, args.DryRun)
+	res := syncRoot(wt.Path, dryRun)
 	verb := "updated"
-	if args.DryRun {
+	if dryRun {
 		verb = "would update"
 	}
 	switch {
@@ -147,7 +172,7 @@ func runSync(args *syncCmd) error {
 		wtSpinner.Fail(fmt.Sprintf("error %s: %v", wt, res.err))
 	case !res.changed:
 		wtSpinner.Info(fmt.Sprintf("%s: PR details fetched (no-op)", wt))
-	case args.DryRun:
+	case dryRun:
 		// Proposed change → INFO. The verb already carries the tense.
 		wtSpinner.Info(fmt.Sprintf("%s %s (%s)", verb, wt, orNote(res.note)))
 	default:
@@ -169,24 +194,27 @@ func runSync(args *syncCmd) error {
 		log.Debug("multi.Stop", log.Args("err", err))
 	}
 
-	// Footers sync after the PR/issue refresh and before auto-close, with
-	// the spinners stopped. Ticks are pulled; pushes wait for work push.
-	if !args.DryRun && res.err == nil {
-		if err := footerSync(os.Stdout, []string{wt.Path}, ghBodyStore{}, res.issues); err != nil {
+	// Footers fetch after the PR/issue refresh and before auto-close,
+	// with the spinners stopped. Ticks are pulled; GitHub updates are
+	// offered once the fetch is done.
+	if !dryRun && res.err == nil {
+		ps, err := footerFetch(os.Stdout, []string{wt.Path}, ghBodyStore{}, res.issues)
+		if err != nil {
 			pterm.Warning.Printfln("footers %s: %v", wt, err)
 		}
+		*pushes = append(*pushes, ps...)
 	}
 
 	// Auto-close the worktree when its PR reached a terminal state.
 	// Skipped in dry-run so `-d` is genuinely read-only. Done before
-	// planSprint so trackedPlans sees the stub its tasks went to (if any).
-	if res.autoClose && !args.DryRun {
+	// planSprint so trackedPlans sees a consistent view.
+	if res.autoClose && !dryRun {
 		if err := closeMergedWorktree(wt, res.closeReason); err != nil {
 			pterm.Warning.Printfln("auto-close %s: %v", wt, err)
 		}
 	}
 
-	sprintOut, sprintActions, serr := planSprint(sprintRes, args.DryRun)
+	sprintOut, sprintActions, serr := planSprint(sprintRes, dryRun)
 	if serr != nil {
 		pterm.Error.Println("sprint plan failed")
 	}
@@ -201,7 +229,7 @@ func runSync(args *syncCmd) error {
 		if loud > 0 {
 			sprintOut.renderTable()
 		}
-		if !args.DryRun {
+		if !dryRun {
 			sprintFailed += applySilentSprint(sprintActions, &sprintOut)
 			switch {
 			case loud == 0:
@@ -302,7 +330,8 @@ func handleBrokenPlan(planPath, displayName string, parseErr error) (bool, error
 	}
 }
 
-func runSyncAll(dryRun bool) error {
+// fetchAll is fetch for every worktree and stub under ~/w.
+func fetchAll(dryRun bool, pushes *[]pendingPush) error {
 	// Scan every worktree, not just those with an existing plan.toml.
 	wts, err := listWorktrees()
 	if err != nil {
@@ -330,16 +359,16 @@ func runSyncAll(dryRun bool) error {
 			continue
 		}
 		if !isGitWorktree(wt.Path) {
-			// Queued work in the husk's plan must survive the rm -rf
+			// Checklist items in the husk's plan must survive the rm -rf
 			// the warning below suggests.
 			if dryRun {
-				if p, err := readPlan(planPathFor(wt.Path)); err == nil && len(p.Tasks) > 0 {
-					pterm.Info.Printfln("would preserve %d task(s) from %s", len(p.Tasks), wt)
+				if staleNeedsBackup(wt) {
+					pterm.Info.Printfln("would back up plan files from %s", wt)
 				}
 			} else if trashed, err := preserveStale(wt); err != nil {
-				pterm.Warning.Printfln("preserve tasks from %s: %v", wt, err)
+				pterm.Warning.Printfln("back up %s: %v", wt, err)
 			} else if trashed != "" {
-				pterm.Info.Printfln("backed up pending tasks → %s", relPath(trashed))
+				pterm.Info.Printfln("backed up plan files → %s", relPath(trashed))
 			}
 			pterm.Warning.Printfln("skipping %s: not a git worktree (stale dir? rm -rf %s)",
 				wt, wt.Path)
@@ -464,8 +493,8 @@ func runSyncAll(dryRun bool) error {
 		}
 	}
 	// Footers for every refreshed plan and every stub: ticks are pulled;
-	// pushes wait for work push. Before auto-close so merged PRs' ticks
-	// land first.
+	// GitHub updates are offered once the fetch is done. Before auto-close so
+	// merged PRs' ticks land first.
 	if !dryRun {
 		dirs := slices.Clone(stubs)
 		fetched := map[string]issueInfo{}
@@ -475,9 +504,11 @@ func runSyncAll(dryRun bool) error {
 				maps.Copy(fetched, r.issues)
 			}
 		}
-		if err := footerSync(os.Stdout, dirs, ghBodyStore{}, fetched); err != nil {
+		ps, err := footerFetch(os.Stdout, dirs, ghBodyStore{}, fetched)
+		if err != nil {
 			pterm.Warning.Printfln("%v", err)
 		}
+		*pushes = append(*pushes, ps...)
 	}
 
 	// Sequential auto-close pass: git worktree operations don't parallel
@@ -590,7 +621,7 @@ type syncOutcome struct {
 // syncRoot performs the sync for a single worktree root. Caller must ensure
 // plan.toml exists. `changed` reflects whether content would differ so the
 // caller can label the line "would update". `autoClose` reports the merged-
-// PR transition; the caller handles the worktree removal + task conversion.
+// PR transition; the caller handles the worktree removal and backup.
 //
 // dryRun=true suppresses the actual write. autoClose still reports true so
 // the caller can preview the intended cleanup.

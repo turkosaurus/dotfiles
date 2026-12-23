@@ -152,7 +152,7 @@ func TestSyncAllLeavesStubs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.Tasks = []string{"keep me"}
+	p.Slug = "keep-me"
 	if err := writePlan(p); err != nil {
 		t.Fatal(err)
 	}
@@ -160,8 +160,9 @@ func TestSyncAllLeavesStubs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := runSyncAll(false); err != nil {
-		t.Fatalf("runSyncAll: %v", err)
+	var pushes []pendingPush
+	if err := fetchAll(false, &pushes); err != nil {
+		t.Fatalf("fetchAll: %v", err)
 	}
 	after, err := os.ReadFile(p.Path)
 	if err != nil {

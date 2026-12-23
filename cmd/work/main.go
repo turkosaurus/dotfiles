@@ -15,18 +15,17 @@ type args struct {
 	Yes     bool `arg:"-y,--yes" help:"assume yes to all prompts"`
 	Sprint  bool `arg:"-s,--sprint" help:"filter picker/list to sprint items"`
 
-	List    *listCmd    `arg:"subcommand:list" help:"list worktrees and tasks (alias: ls)"`
+	List    *listCmd    `arg:"subcommand:list" help:"list worktrees and issue stubs (alias: ls)"`
 	Pick    *pickCmd    `arg:"subcommand:pick" help:"pick a worktree (empty → fzf; name → navigate)"`
 	Main    *mainCmd    `arg:"subcommand:main" help:"switch to the main worktree"`
 	Prev    *prevCmd    `arg:"subcommand:-" help:"previous worktree"`
-	New     *newCmd     `arg:"subcommand:new" help:"create worktree ('.') or task ('title')"`
+	New     *newCmd     `arg:"subcommand:new" help:"create a worktree ('.' or a PR URL) or an issue stub (issue URL)"`
 	Status  *statusCmd  `arg:"subcommand:status" help:"show plan.toml (no plan.toml here → work ls -wW)"`
 	Set     *setCmd     `arg:"subcommand:set" help:"multiselect + set status/due"`
 	Edit    *editCmd    `arg:"subcommand:edit" help:"edit plan.toml (-a for batch status editor)"`
 	Clean   *cleanCmd   `arg:"subcommand:clean" help:"remove worktrees with merged/closed PRs"`
 	Rm      *rmCmd      `arg:"subcommand:rm" help:"remove a worktree"`
-	Sync    *syncCmd    `arg:"subcommand:sync" help:"sync plan with github"`
-	Push    *pushCmd    `arg:"subcommand:push" help:"push pending footer changes to github"`
+	Sync    *syncCmd    `arg:"subcommand:sync" help:"refresh plans from github, then offer pending footer updates ([y/N], terminal only)"`
 	Install *installCmd `arg:"subcommand:install" help:"install the shim into your shellrc"`
 	Legend   *legendCmd   `arg:"subcommand:legend" help:"print the icon legend"`
 	Validate *validateCmd `arg:"subcommand:validate" help:"parse plan.toml (-a for every plan)"`
@@ -41,12 +40,12 @@ type configCmd struct{}
 type mergeCmd struct{}
 
 type syncCmd struct {
-	All    bool `arg:"-a,--all" help:"sync every worktree plan (default: current worktree only)"`
-	DryRun bool `arg:"-d,--dry-run" help:"preview sprint changes without writing"`
+	All    bool `arg:"-a,--all" help:"sync every worktree and stub (default: current only)"`
+	DryRun bool `arg:"-d,--dry-run" help:"preview sprint changes without writing; offers no github updates"`
 }
 
 func (args) Description() string {
-	return "work: manage worktrees, plans, and tasks under ~/w"
+	return "work: manage worktrees, issue stubs, and their plans under ~/w"
 }
 
 // knownSubcommands lists tokens go-arg recognizes as a subcommand name.
@@ -54,7 +53,7 @@ func (args) Description() string {
 var knownSubcommands = map[string]bool{
 	"pick": true, "new": true, "main": true, "-": true,
 	"status": true, "set": true, "edit": true, "rm": true, "clean": true, "list": true, "sync": true,
-	"install": true, "legend": true, "validate": true, "config": true, "merge": true, "push": true,
+	"install": true, "legend": true, "validate": true, "config": true, "merge": true,
 	"run": true, "meta": true,
 }
 
@@ -245,8 +244,6 @@ func dispatch(a *args) error {
 		return runList(a.List)
 	case a.Sync != nil:
 		return runSync(a.Sync)
-	case a.Push != nil:
-		return runPush(a.Push)
 	case a.Install != nil:
 		return runInstall(a.Install)
 	case a.Legend != nil:

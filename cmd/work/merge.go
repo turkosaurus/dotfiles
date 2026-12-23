@@ -9,17 +9,16 @@ import (
 	"github.com/pterm/pterm"
 )
 
-// runMerge lets the user tab-select 2+ items (worktrees or tasks) and folds
-// them into one primary plan. Rules:
+// runMerge lets the user tab-select 2+ worktrees and folds them into one
+// primary plan. Rules:
 //
 //  1. Primary selection (highest wins):
 //     a. worktree with a non-empty [pr].url  (branch-with-PR beats everything)
 //     b. worktree without a PR
-//     c. task
 //     Within a tier: newest by plan.mtime wins.
 //
-//  2. Field merge: tasks[] deduped on string, [[issue]] and [[pr]] unioned
-//     on URL. [slack] singleton: primary wins; adopted from src only when
+//  2. Field merge: [[issue]] and [[pr]] unioned on URL, with issue
+//     checklists homed in their stubs. [slack] singleton: primary wins; adopted from src only when
 //     primary's slack URL is empty.
 //
 //  3. Cleanup: the other worktrees go through
@@ -191,20 +190,9 @@ func itemKindLabel(it inventoryItem, cache map[string]plan) string {
 	return ""
 }
 
-// mergePlanFields unions dst.Tasks / dst.Issues with src's; fills in PR/Slack
-// on dst only if dst is empty for that block and src has a URL.
+// mergePlanFields unions dst.Issues and dst.PRs with src's by URL, and
+// adopts src's Slack only when dst has none.
 func mergePlanFields(dst *plan, src plan) {
-	// tasks[] — dedupe by exact string match
-	seenTasks := map[string]bool{}
-	for _, t := range dst.Tasks {
-		seenTasks[t] = true
-	}
-	for _, t := range src.Tasks {
-		if !seenTasks[t] {
-			dst.Tasks = append(dst.Tasks, t)
-			seenTasks[t] = true
-		}
-	}
 	// [[issue]] — dedupe by url
 	seenIssues := map[string]bool{}
 	for _, i := range dst.Issues {
@@ -246,15 +234,14 @@ func mergePlanFields(dst *plan, src plan) {
 // closeMergedItem retires a non-primary item after its fields are merged:
 // its .work/ is copied to ~/w/.trash, then `git worktree remove` (which
 // refuses dirty trees; the picker showed the user what's included, so no
-// second confirm). Its tasks already went to the primary, so there is no
-// stub merge.
+// second confirm). Its fields already went to the primary.
 func closeMergedItem(it inventoryItem) error {
 	if it.Worktree != nil {
-		_, trash, err := removeWithBackup(*it.Worktree, false)
+		trash, err := removeWithBackup(*it.Worktree)
 		if err != nil {
 			return err
 		}
-		reportPreserved("", trash)
+		reportPreserved(trash)
 		return nil
 	}
 	return fmt.Errorf("empty inventory item")
