@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"os"
-	"path"
 	"strings"
 
 	"github.com/pterm/pterm"
@@ -23,9 +22,7 @@ type prevCmd struct{} // work -
 // matched (task numbers can be added later if desired).
 func runPick(c *pickCmd) error {
 	if c.Name == "" {
-		showWT := !c.Tasks || c.Worktrees
-		showCh := !c.Worktrees || c.Tasks
-		items, err := loadInventory(showWT, showCh)
+		items, err := loadInventory(c.showKinds())
 		if err != nil {
 			return err
 		}
@@ -33,7 +30,7 @@ func runPick(c *pickCmd) error {
 			return fmt.Errorf("nothing under %s", defaultWorkDir)
 		}
 		set, explicit := c.statusFilter()
-		items = filterInventory(items, set, explicit)
+		items = expandPRs(filterInventory(items, set, explicit))
 		if len(items) == 0 {
 			return fmt.Errorf("no items match the current filters")
 		}
@@ -41,14 +38,11 @@ func runPick(c *pickCmd) error {
 		if err != nil {
 			return err
 		}
-		switch {
-		case it.Worktree != nil:
-			emitPath(it.Worktree.Path)
-			return nil
-		case it.Task != nil:
-			return openInEditor(it.Task.Path)
+		if it.Worktree == nil {
+			return fmt.Errorf("pick: unknown item")
 		}
-		return fmt.Errorf("pick: unknown item")
+		emitPath(it.Worktree.Path)
+		return nil
 	}
 	slug := branchSlug(c.Name)
 	if dir := findWorktree(slug); dir != "" {
@@ -105,7 +99,7 @@ func cwdRepoName() string {
 		return ""
 	}
 	repo := strings.SplitN(rel, "/", 2)[0]
-	if path.Join(defaultWorkDir, repo) == defaultTaskDir {
+	if repo == legacyTaskDirName {
 		return ""
 	}
 	return repo

@@ -7,9 +7,8 @@ import (
 )
 
 func TestPickMergePrimaryTiers(t *testing.T) {
-	// Three picks: a task, a plain worktree, a worktree with a PR. Primary
-	// should be the worktree+PR (tier 3), then plain worktree (2), then task.
-	task := inventoryItem{Task: &plan{Path: "/w/t/open/1.toml", Title: "t1"}}
+	// A plain worktree and a worktree with a PR: the worktree+PR (tier 3)
+	// is primary even though the plain one is newer.
 	plainBranch := inventoryItem{Worktree: &worktree{Path: "/w/repo/br1"}}
 	branchWithPR := inventoryItem{Worktree: &worktree{Path: "/w/repo/br2"}}
 
@@ -17,32 +16,31 @@ func TestPickMergePrimaryTiers(t *testing.T) {
 	older := newer.Add(-1 * time.Hour)
 
 	cache := map[string]plan{
-		task.key():         {Path: task.Task.Path, mtime: newer},
 		plainBranch.key():  {Path: plainBranch.Worktree.Path, mtime: newer},
 		branchWithPR.key(): {Path: branchWithPR.Worktree.Path, mtime: older, PRs: []PR{{URL: "https://x"}}},
 	}
-	picks := []inventoryItem{task, plainBranch, branchWithPR}
+	picks := []inventoryItem{plainBranch, branchWithPR}
 	primary, others := pickMergePrimary(picks, cache)
 	if primary.key() != branchWithPR.key() {
 		t.Errorf("primary should be branch+PR; got %+v", primary)
 	}
-	if len(others) != 2 {
-		t.Errorf("expected 2 others, got %d", len(others))
+	if len(others) != 1 {
+		t.Errorf("expected 1 other, got %d", len(others))
 	}
 }
 
 func TestPickMergePrimaryTiebreaksByMtime(t *testing.T) {
-	// Two tasks at the same tier; newer wins.
-	older := inventoryItem{Task: &plan{Path: "/w/t/open/1.toml", Title: "older"}}
-	newer := inventoryItem{Task: &plan{Path: "/w/t/open/2.toml", Title: "newer"}}
+	// Two plain worktrees at the same tier; newer wins.
+	older := inventoryItem{Worktree: &worktree{Path: "/w/repo/older"}}
+	newer := inventoryItem{Worktree: &worktree{Path: "/w/repo/newer"}}
 	now := time.Now()
 	cache := map[string]plan{
-		older.key(): {Path: older.Task.Path, mtime: now.Add(-2 * time.Hour)},
-		newer.key(): {Path: newer.Task.Path, mtime: now},
+		older.key(): {Path: older.Worktree.Path, mtime: now.Add(-2 * time.Hour)},
+		newer.key(): {Path: newer.Worktree.Path, mtime: now},
 	}
 	primary, _ := pickMergePrimary([]inventoryItem{older, newer}, cache)
 	if primary.key() != newer.key() {
-		t.Errorf("newer task should win the tie; got %+v", primary)
+		t.Errorf("newer worktree should win the tie; got %+v", primary)
 	}
 }
 

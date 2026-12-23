@@ -4,8 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"fmt"
+	"maps"
 	"os"
-	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -64,9 +65,6 @@ func runSprintOnly(dryRun bool) error {
 			}
 		}
 	}
-	if !dryRun {
-		reconcileTaskLocations()
-	}
 	warnIfBroken()
 	if sprintFailed > 0 {
 		return fmt.Errorf("sprint: %d apply(s) failed", sprintFailed)
@@ -89,9 +87,18 @@ func runSync(args *syncCmd) error {
 		log.Debug("not inside a worktree; skipping worktree sync", log.Args("err", wtErr))
 		return runSprintOnly(args.DryRun)
 	}
+	// An issue stub has no git to sync; it holds its issue's footer.
+	if wt.Stub {
+		if !args.DryRun {
+			if err := footerSync(os.Stdout, []string{wt.Path}, ghBodyStore{}, nil); err != nil {
+				pterm.Warning.Printfln("footers %s: %v", wt, err)
+			}
+		}
+		return runSprintOnly(args.DryRun)
+	}
 
-	planPath := path.Join(wt.Path, planFileName)
-	created, err := ensurePlanFile(planPath, wt.String(), wt.Branch)
+	created, err := ensurePlanFile(wt.Path, wt.String(), wt.Branch)
+	planPath := planPathFor(wt.Path)
 	switch {
 	case err != nil:
 		return fmt.Errorf("sync: %w", err)
@@ -147,22 +154,10 @@ func runSync(args *syncCmd) error {
 		wtSpinner.Success(fmt.Sprintf("%s %s (%s)", verb, wt, orNote(res.note)))
 	}
 
-	// Auto-close the worktree when its PR reached a terminal state.
-	// Skipped in dry-run so `-d` is genuinely read-only. Done before
-	// planSprint so trackedPlans sees the converted task (if any).
-	if res.autoClose && !args.DryRun {
-		if err := closeMergedWorktree(wt, res.closeReason); err != nil {
-			pterm.Warning.Printfln("auto-close %s: %v", wt, err)
-		}
-	}
-
 	sprintRes := <-sprintCh
-	sprintOut, sprintActions, serr := planSprint(sprintRes, args.DryRun)
 	switch {
 	case sprintRes.err != nil:
 		sprintSpinner.Fail("sprint fetch failed")
-	case serr != nil:
-		sprintSpinner.Fail("sprint plan failed")
 	case sprintRes.disabled:
 		if sErr := sprintSpinner.Stop(); sErr != nil {
 			log.Debug("sprintSpinner.Stop", log.Args("err", sErr))
@@ -174,6 +169,27 @@ func runSync(args *syncCmd) error {
 		log.Debug("multi.Stop", log.Args("err", err))
 	}
 
+	// Footers sync after the PR/issue refresh and before auto-close, with
+	// the spinners stopped. Ticks are pulled; pushes wait for work push.
+	if !args.DryRun && res.err == nil {
+		if err := footerSync(os.Stdout, []string{wt.Path}, ghBodyStore{}, res.issues); err != nil {
+			pterm.Warning.Printfln("footers %s: %v", wt, err)
+		}
+	}
+
+	// Auto-close the worktree when its PR reached a terminal state.
+	// Skipped in dry-run so `-d` is genuinely read-only. Done before
+	// planSprint so trackedPlans sees the stub its tasks went to (if any).
+	if res.autoClose && !args.DryRun {
+		if err := closeMergedWorktree(wt, res.closeReason); err != nil {
+			pterm.Warning.Printfln("auto-close %s: %v", wt, err)
+		}
+	}
+
+	sprintOut, sprintActions, serr := planSprint(sprintRes, args.DryRun)
+	if serr != nil {
+		pterm.Error.Println("sprint plan failed")
+	}
 	sprintOut.flushLines()
 	if serr != nil {
 		return serr
@@ -205,9 +221,6 @@ func runSync(args *syncCmd) error {
 		}
 	}
 
-	if !args.DryRun {
-		reconcileTaskLocations()
-	}
 	warnIfBroken()
 	switch {
 	case res.err != nil && sprintFailed > 0:
@@ -262,7 +275,7 @@ func orNote(note string) string {
 func handleBrokenPlan(planPath, displayName string, parseErr error) (bool, error) {
 	rdr := bufio.NewReader(os.Stdin)
 	for {
-		pterm.Error.Printfln("plan.toml for %s won't parse: %v", displayName, parseErr)
+		pterm.Error.Printfln("plan for %s won't parse: %v", displayName, parseErr)
 		fmt.Fprint(os.Stderr, "[e]dit / [s]kip / [q]uit: ")
 		line, err := rdr.ReadString('\n')
 		if err != nil {
@@ -270,7 +283,8 @@ func handleBrokenPlan(planPath, displayName string, parseErr error) (bool, error
 		}
 		switch strings.TrimSpace(strings.ToLower(line)) {
 		case "e":
-			if err := openInEditor(planPath); err != nil {
+			// Open the file that failed: review.toml when it broke.
+			if err := openInEditor(failedPlanFile(parseErr, planPath)); err != nil {
 				return false, err
 			}
 			if _, err := readPlan(planPath); err == nil {
@@ -303,18 +317,29 @@ func runSyncAll(dryRun bool) error {
 	// the dir alive) can't be seeded or synced — report and skip so one
 	// husk doesn't fail every run.
 	live := wts[:0]
+	var stubs []string
 	for _, wt := range wts {
+		// Issue stubs have no git by design: not husks, no PR to refresh.
+		// Their footers sync below with everyone else's.
+		if wt.Stub {
+			stubs = append(stubs, wt.Path)
+			continue
+		}
+		if wt.Unmigrated {
+			pterm.Warning.Printfln("skipping %s: %v", wt, errUnmigrated)
+			continue
+		}
 		if !isGitWorktree(wt.Path) {
 			// Queued work in the husk's plan must survive the rm -rf
 			// the warning below suggests.
 			if dryRun {
-				if p, err := readPlan(path.Join(wt.Path, planFileName)); err == nil && len(p.Tasks) > 0 {
+				if p, err := readPlan(planPathFor(wt.Path)); err == nil && len(p.Tasks) > 0 {
 					pterm.Info.Printfln("would preserve %d task(s) from %s", len(p.Tasks), wt)
 				}
-			} else if converted, err := staleTasksToFile(wt); err != nil {
+			} else if trashed, err := preserveStale(wt); err != nil {
 				pterm.Warning.Printfln("preserve tasks from %s: %v", wt, err)
-			} else if converted != "" {
-				pterm.Info.Printfln("preserved pending tasks → %s", relPath(converted))
+			} else if trashed != "" {
+				pterm.Info.Printfln("backed up pending tasks → %s", relPath(trashed))
 			}
 			pterm.Warning.Printfln("skipping %s: not a git worktree (stale dir? rm -rf %s)",
 				wt, wt.Path)
@@ -331,17 +356,17 @@ func runSyncAll(dryRun bool) error {
 	// Bucket: which need seeding?
 	var missing []worktree
 	for _, wt := range wts {
-		if _, err := os.Stat(path.Join(wt.Path, planFileName)); os.IsNotExist(err) {
+		if _, err := os.Stat(planPathFor(wt.Path)); os.IsNotExist(err) {
 			missing = append(missing, wt)
 		}
 	}
 
 	for _, wt := range missing {
-		if err := seedPlan(path.Join(wt.Path, planFileName), wt.Branch); err != nil {
+		if err := seedPlan(wt.Path, wt.Branch); err != nil {
 			pterm.Warning.Printfln("seed %s: %v", wt, err)
 			continue
 		}
-		pterm.Info.Printfln("seeded plan.toml in %s", wt)
+		pterm.Info.Printfln("seeded .work/meta.toml in %s", wt)
 	}
 
 	// Two-bar layout via MultiPrinter so the worktree fetch and the sprint
@@ -379,6 +404,7 @@ func runSyncAll(dryRun bool) error {
 		note        string
 		autoClose   bool
 		closeReason string
+		issues      map[string]issueInfo
 		err         error
 	}
 	results := make([]result, len(wts))
@@ -396,6 +422,7 @@ func runSyncAll(dryRun bool) error {
 				note:        out.note,
 				autoClose:   out.autoClose,
 				closeReason: out.closeReason,
+				issues:      out.issues,
 				err:         out.err,
 			}
 		}(i, wt)
@@ -436,6 +463,23 @@ func runSyncAll(dryRun bool) error {
 			failed++
 		}
 	}
+	// Footers for every refreshed plan and every stub: ticks are pulled;
+	// pushes wait for work push. Before auto-close so merged PRs' ticks
+	// land first.
+	if !dryRun {
+		dirs := slices.Clone(stubs)
+		fetched := map[string]issueInfo{}
+		for _, r := range results {
+			if r.err == nil {
+				dirs = append(dirs, r.wt.Path)
+				maps.Copy(fetched, r.issues)
+			}
+		}
+		if err := footerSync(os.Stdout, dirs, ghBodyStore{}, fetched); err != nil {
+			pterm.Warning.Printfln("%v", err)
+		}
+	}
+
 	// Sequential auto-close pass: git worktree operations don't parallel
 	// well and the tool's cwd may live in one of the removed dirs.
 	if !dryRun {
@@ -481,9 +525,6 @@ func runSyncAll(dryRun bool) error {
 			}
 		}
 	}
-	if !dryRun {
-		reconcileTaskLocations()
-	}
 	warnIfBroken()
 	switch {
 	case failed > 0 && sprintFailed > 0:
@@ -496,24 +537,38 @@ func runSyncAll(dryRun bool) error {
 	return nil
 }
 
-// seedPlan creates a minimal plan.toml at planPath with title = branch.
-func seedPlan(planPath, branch string) error {
+// seedPlan creates a minimal .work/meta.toml in worktree dir with
+// title = branch. It refuses when review.toml exists without meta.toml,
+// since writing the seed would delete review.toml and its comments.
+func seedPlan(dir, branch string) error {
+	review := reviewPathFor(metaPath(dir))
+	if _, err := os.Stat(review); err == nil {
+		return fmt.Errorf("%s exists without %s; restore meta.toml or move review.toml aside",
+			review, metaFileName)
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("stat %s: %w", review, err)
+	}
 	p := defaultPlan(branch)
-	p.Path = planPath
+	p.Path = metaPath(dir)
 	return writePlan(p)
 }
 
-// ensurePlanFile creates plan.toml at planPath if missing. Returns
-// (created=true) when a new file was seeded, (created=false) when the
-// file already existed. label is retained for callers that log context.
-// branch is passed through to seedPlan.
-func ensurePlanFile(planPath, label, branch string) (bool, error) {
+// ensurePlanFile seeds a .work/meta.toml in worktree dir when it has none.
+// Returns (created=true) when a new file was seeded, (created=false) when
+// one already existed. A dir with only a legacy plan.toml is refused with
+// errUnmigrated, so an empty meta.toml never shadows its data. label is
+// retained for callers that log context; branch is passed to seedPlan.
+func ensurePlanFile(dir, label, branch string) (bool, error) {
+	if isUnmigrated(dir) {
+		return false, fmt.Errorf("%s: %w", dir, errUnmigrated)
+	}
+	planPath := planPathFor(dir)
 	if _, err := os.Stat(planPath); err == nil {
 		return false, nil
 	} else if !os.IsNotExist(err) {
 		return false, fmt.Errorf("stat %s: %w", planPath, err)
 	}
-	if err := seedPlan(planPath, branch); err != nil {
+	if err := seedPlan(dir, branch); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -528,6 +583,7 @@ type syncOutcome struct {
 	note        string
 	autoClose   bool
 	closeReason string
+	issues      map[string]issueInfo // fetched issues, for the footer pass
 	err         error
 }
 
@@ -554,7 +610,7 @@ func syncRoot(root string, dryRun bool) syncOutcome {
 		"root", root,
 	))
 
-	planPath := path.Join(root, planFileName)
+	planPath := planPathFor(root)
 	p, err := readPlan(planPath)
 	if err != nil {
 		return syncOutcome{err: fmt.Errorf("read plan: %w", err)}
@@ -575,7 +631,7 @@ func syncRoot(root string, dryRun bool) syncOutcome {
 
 	if prInfo != nil {
 		log.Debug("found pr", log.Args("url", prInfo.URL, "state", prInfo.State))
-		prData, closes, err := pr(prInfo.URL)
+		prData, closes, err := prLookup(prInfo.URL)
 		if err != nil {
 			return syncOutcome{err: fmt.Errorf("fetch pr: %w", err)}
 		}
@@ -599,16 +655,18 @@ func syncRoot(root string, dryRun bool) syncOutcome {
 		log.Debug("no PR for branch", log.Args("branch", branch))
 	}
 
+	fetched := map[string]issueInfo{}
 	for i := range p.Issues {
 		if p.Issues[i].URL == "" {
 			continue
 		}
-		fresh, _, err := issue(p.Issues[i].URL)
+		fresh, linked, err := issueLookup(p.Issues[i].URL)
 		if err != nil {
 			pterm.Warning.Printfln("issue %s: %v", p.Issues[i].URL, err)
 			continue
 		}
-		p.Issues[i] = fresh
+		fetched[p.Issues[i].URL] = issueInfo{issue: fresh, linked: linked}
+		p.Issues[i] = refreshIssue(p.Issues[i], fresh)
 	}
 
 	// Non-draft OPEN PR → flip open to working.
@@ -645,15 +703,16 @@ func syncRoot(root string, dryRun bool) syncOutcome {
 		return syncOutcome{err: fmt.Errorf("marshal after: %w", err)}
 	}
 	if bytes.Equal(beforeBytes, afterBytes) {
-		return syncOutcome{} // no-op
+		return syncOutcome{issues: fetched} // no-op
 	}
 	if dryRun {
-		return syncOutcome{changed: true, note: diffPlans(before, p), autoClose: autoClose, closeReason: closeReason}
+		return syncOutcome{changed: true, note: diffPlans(before, p), autoClose: autoClose,
+			closeReason: closeReason, issues: fetched}
 	}
 	if err := writePlan(p); err != nil {
 		return syncOutcome{err: fmt.Errorf("write plan: %w", err)}
 	}
-	return syncOutcome{changed: true, note: diffPlans(before, p), autoClose: autoClose}
+	return syncOutcome{changed: true, note: diffPlans(before, p), autoClose: autoClose, issues: fetched}
 }
 
 // diffPlans produces a short human-readable summary of what changed between

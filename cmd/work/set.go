@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path"
 	"strings"
 	"time"
 
@@ -188,11 +187,9 @@ func describeChange(target statusKind, due time.Time, clear bool) string {
 	return strings.Join(parts, ", ")
 }
 
-// applyStatusDue applies whichever of status/due is set to the item.
-// Status changes go through setStatus (moveTask for tasks, yq for
-// worktrees). Due changes rewrite plan.toml directly (tasks) or yq
-// the worktree plan. When clear is true, the .due field is deleted
-// rather than set. Status and due changes can be applied in one call.
+// applyStatusDue applies whichever of status/due is set to the item's
+// plan, via yq. When clear is true, the .due field is deleted rather
+// than set. Status and due changes can be applied in one call.
 func applyStatusDue(it inventoryItem, target statusKind, due time.Time, clear bool) error {
 	if target != "" {
 		if err := setStatus(it, target); err != nil {
@@ -200,37 +197,25 @@ func applyStatusDue(it inventoryItem, target statusKind, due time.Time, clear bo
 		}
 	}
 	if clear {
-		return setDue(it, target, time.Time{}, true)
+		return setDue(it, time.Time{}, true)
 	}
 	if !due.IsZero() {
-		return setDue(it, target, due, false)
+		return setDue(it, due, false)
 	}
 	return nil
 }
 
-// setDue writes (or clears) the due-date on the plan file. For tasks,
-// target may be non-empty when setStatus just moved the file — resolve
-// the new path via taskDir(target) rather than the stale it.Task.Path.
-// When clear is true the .due field is removed via yq's del(); otherwise
-// it's set to due formatted as RFC3339 (yq re-emits it as native TOML
-// datetime).
-func setDue(it inventoryItem, movedTo statusKind, due time.Time, clear bool) error {
-	planPath := ""
-	switch {
-	case it.Task != nil:
-		if movedTo != "" {
-			planPath = path.Join(taskDir(movedTo), path.Base(it.Task.Path))
-		} else {
-			planPath = it.Task.Path
-		}
-	case it.Worktree != nil:
-		planPath = path.Join(it.Worktree.Path, planFileName)
-		if _, err := ensurePlanFile(planPath, it.Worktree.String(), it.Worktree.Branch); err != nil {
-			return err
-		}
-	default:
+// setDue writes (or clears) the due-date on the plan file. When clear is
+// true the .due field is removed via yq's del(); otherwise it's set to
+// due formatted as RFC3339 (yq re-emits it as native TOML datetime).
+func setDue(it inventoryItem, due time.Time, clear bool) error {
+	if it.Worktree == nil {
 		return fmt.Errorf("unknown item type")
 	}
+	if _, err := ensurePlanFile(it.Worktree.Path, it.Worktree.String(), it.Worktree.Branch); err != nil {
+		return err
+	}
+	planPath := planPathFor(it.Worktree.Path)
 	expr := fmt.Sprintf(`.due = "%s"`, due.Format(time.RFC3339))
 	if clear {
 		expr = `del(.due)`
@@ -244,29 +229,22 @@ func setDue(it inventoryItem, movedTo statusKind, due time.Time, clear bool) err
 	return nil
 }
 
-// setStatus applies target to one item.
-//   - task: moveTask (renames file into ~/w/t/<target>/)
-//   - worktree: yq-edit plan.toml's status; if missing, prompt to seed
-//     via ensurePlanFile (respects --yes)
+// setStatus yq-edits the status in the item's plan (worktree or stub),
+// seeding a plan via ensurePlanFile when missing.
 func setStatus(it inventoryItem, target statusKind) error {
-	switch {
-	case it.Task != nil:
-		_, err := moveTask(*it.Task, target)
-		return err
-
-	case it.Worktree != nil:
-		planPath := path.Join(it.Worktree.Path, planFileName)
-		if _, err := ensurePlanFile(planPath, it.Worktree.String(), it.Worktree.Branch); err != nil {
-			return err
-		}
-		cmd := exec.Command("yq", "-p", "toml", "-o", "toml", "-i",
-			fmt.Sprintf(`.status = "%s"`, target), planPath)
-		cmd.Stdout = os.Stderr
-		cmd.Stderr = os.Stderr
-		if err := cmd.Run(); err != nil {
-			return fmt.Errorf("yq: %w", err)
-		}
-		return nil
+	if it.Worktree == nil {
+		return fmt.Errorf("unknown item type")
 	}
-	return fmt.Errorf("unknown item type")
+	if _, err := ensurePlanFile(it.Worktree.Path, it.Worktree.String(), it.Worktree.Branch); err != nil {
+		return err
+	}
+	planPath := planPathFor(it.Worktree.Path)
+	cmd := exec.Command("yq", "-p", "toml", "-o", "toml", "-i",
+		fmt.Sprintf(`.status = "%s"`, target), planPath)
+	cmd.Stdout = os.Stderr
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("yq: %w", err)
+	}
+	return nil
 }

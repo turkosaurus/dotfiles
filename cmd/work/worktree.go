@@ -17,20 +17,26 @@ import (
 
 const prevWorktreeFile = ".previous"
 
-// worktree describes a directory under ~/w/<repo>/<branch>.
+// worktree describes a directory under ~/w/<repo>/<branch>, or an issue
+// stub at ~/w/<repo>/<num>.
 type worktree struct {
 	Path   string    // absolute path
 	Repo   string    // <repo> component of ~/w/<repo>/<branch>
 	Branch string    // resolved via git symbolic-ref, falls back to dir name
 	Mtime  time.Time // last commit time (git log -1 --format=%ct), fallback to fs mtime
+	Stub   bool      // issue stub: no git, numeric name matching its issue
+	// Unmigrated marks a dir that still has only a legacy plan.toml. It
+	// is reported and otherwise ignored, never read or written.
+	Unmigrated bool
 }
 
 // String returns the user-facing "<repo>:<branch>" form. Never expose paths.
 func (w worktree) String() string { return w.Repo + ":" + w.Branch }
 
-// listWorktrees walks ~/w/*/* and returns discovered worktrees, sorted by
-// mtime ascending (newest last). Enrichment (branch, mtime) runs in parallel
-// since each dir requires two git execs.
+// listWorktrees walks ~/w/*/* and returns discovered worktrees and issue
+// stubs, sorted by mtime ascending (newest last). Dot-directories at either
+// level (~/w/.trash, ~/w/<repo>/.x) are skipped. Enrichment (branch, mtime,
+// stub check) runs in parallel since each dir requires git execs.
 func listWorktrees() ([]worktree, error) {
 	matches, err := filepath.Glob(path.Join(defaultWorkDir, "*", "*"))
 	if err != nil {
@@ -48,11 +54,15 @@ func listWorktrees() ([]worktree, error) {
 		if err != nil || !fi.IsDir() {
 			continue
 		}
-		if strings.HasPrefix(dir, defaultTaskDir+"/") || dir == defaultTaskDir {
+		taskRoot := path.Join(defaultWorkDir, legacyTaskDirName)
+		if strings.HasPrefix(dir, taskRoot+"/") || dir == taskRoot {
 			continue
 		}
 		rel := strings.TrimPrefix(dir, defaultWorkDir+"/")
 		if strings.Count(rel, "/") < 1 {
+			continue
+		}
+		if strings.HasPrefix(rel, ".") || strings.HasPrefix(path.Base(dir), ".") {
 			continue
 		}
 		candidates = append(candidates, candidate{dir, fi})
@@ -79,6 +89,8 @@ func listWorktrees() ([]worktree, error) {
 			if wt.Mtime.IsZero() {
 				wt.Mtime = c.info.ModTime()
 			}
+			wt.Stub = isStub(c.dir)
+			wt.Unmigrated = isUnmigrated(c.dir)
 			wts[i] = wt
 		}(i, c)
 	}

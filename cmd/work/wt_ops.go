@@ -14,50 +14,16 @@ import (
 
 type rmCmd struct {
 	Name string `arg:"positional" help:"worktree name (empty → multiselect picker; . → current)"`
-
-	// Status filters narrow the multiselect picker. Combinable; no filters
-	// means every status is offered. Closed tasks selected in the picker are
-	// deleted permanently (`work rm` is idempotent-ish: rm once moves to
-	// closed, rm again nukes).
-	Open    bool `arg:"-o,--open" help:"only offer tasks in status=open"`
-	Waiting bool `arg:"-w,--waiting" help:"only offer tasks in status=waiting"`
-	Working bool `arg:"-W,--working" help:"only offer tasks in status=working"`
-	Closed  bool `arg:"-c,--closed" help:"closed tasks (selecting deletes permanently)"`
-}
-
-// rmStatusFilter returns the set of statuses the rm picker should offer, or
-// nil if no filter was requested.
-func (c *rmCmd) rmStatusFilter() map[statusKind]bool {
-	set := map[statusKind]bool{}
-	if c.Open {
-		set[statusOpen] = true
-	}
-	if c.Waiting {
-		set[statusWaiting] = true
-	}
-	if c.Working {
-		set[statusWorking] = true
-	}
-	if c.Closed {
-		set[statusClosed] = true
-	}
-	if len(set) == 0 {
-		return nil
-	}
-	return set
 }
 
 type cleanCmd struct {
 	DryRun bool `arg:"-d,--dry-run" help:"show what would be removed"`
 }
 
-// runRm dispatches on what was selected:
-//   - worktree                     → git worktree remove + emit main path
-//   - task in {open/waiting/working} → move to ~/w/t/closed/
-//   - task already in closed        → delete permanently
-//
-// Empty name opens a multiselect picker; status flags (-o/-w/-W/-c) narrow
-// the offered set. Named or "." → single worktree, no picker.
+// runRm removes worktrees: git worktree remove, then emit the main path
+// when the cwd went with it. Pending tasks[] are preserved first (see
+// decideWorktreeRm). Empty name opens a multiselect picker over worktrees;
+// named or "." → single worktree, no picker.
 func runRm(c *rmCmd) error {
 	if c.Name != "" {
 		wt, err := selectWorktree(c.Name)
@@ -72,17 +38,11 @@ func runRm(c *rmCmd) error {
 		pterm.Info.Printfln("rm: %v; pick instead", err)
 	}
 
-	items, err := loadInventory(true, true)
+	items, err := loadInventory(true, false)
 	if err != nil {
 		return fmt.Errorf("rm: %w", err)
 	}
 	items = applySprintFilter(items)
-	// Apply status filter to tasks. Worktrees are only offered when no
-	// status flag narrows the pick (they don't fit into any single status).
-	filter := c.rmStatusFilter()
-	if filter != nil {
-		items = filterRmItems(items, filter)
-	}
 	if len(items) == 0 {
 		return fmt.Errorf("rm: nothing matches the current filters")
 	}
@@ -117,79 +77,35 @@ func runRm(c *rmCmd) error {
 	return nil
 }
 
-// filterRmItems keeps items matching the status filter. Worktrees are
-// dropped when a filter is active — they don't map cleanly to a single
-// task status, and `work rm` on a worktree is safer as a named single
-// operation anyway.
-func filterRmItems(items []inventoryItem, filter map[statusKind]bool) []inventoryItem {
-	out := items[:0]
-	for _, it := range items {
-		if it.Task == nil {
-			continue
-		}
-		if filter[it.Task.Status] {
-			out = append(out, it)
-		}
-	}
-	return out
-}
-
-// processRm executes the removal for whichever kind of item was chosen.
-// Closed tasks are deleted permanently; other statuses move to closed.
+// processRm removes the chosen worktree, preserving pending tasks[] first
+// unless the user chose to drop them. Stubs are never offered here.
 func processRm(it inventoryItem) error {
-	switch {
-	case it.Task != nil:
-		if it.Task.Status == statusClosed {
-			if err := os.Remove(it.Task.Path); err != nil {
-				return fmt.Errorf("delete: %w", err)
-			}
-			pterm.Success.Printfln("deleted %s", relPath(it.Task.Path))
-			return nil
-		}
-		p, err := moveTask(*it.Task, statusClosed)
-		if err != nil {
-			return fmt.Errorf("task done: %w", err)
-		}
-		pterm.Success.Printfln("closed: %s", p.Title)
-		return nil
-
-	case it.Worktree != nil:
-		wt := *it.Worktree
-		mainDir := mainWorktreePath(wt.Path)
-		action, err := decideWorktreeRm(wt)
-		if err != nil {
-			return err
-		}
-		if action == rmCancel {
-			return fmt.Errorf("cancelled")
-		}
-		var converted string
-		if action == rmConvert {
-			converted, err = convertPlanToTaskIfPending(wt)
-			if err != nil {
-				return fmt.Errorf("convert plan: %w", err)
-			}
-		}
-		if err := removeWorktree(wt); err != nil {
-			// Roll back the conversion so we don't orphan a task copy.
-			if converted != "" {
-				_ = os.Remove(converted)
-			}
-			return fmt.Errorf("remove: %w", err)
-		}
-		if converted != "" {
-			pterm.Success.Printfln("converted plan → %s", relPath(converted))
-		}
-		pterm.Success.Printfln("removed %s", wt)
-		// If our cwd was the removed tree, emit main so the shell cds out.
-		if cwd, err := os.Getwd(); err == nil {
-			if _, err := os.Stat(cwd); err != nil && mainDir != "" {
-				emitPath(mainDir)
-			}
-		}
-		return nil
+	if it.Worktree == nil || it.Worktree.Stub {
+		return fmt.Errorf("rm: not a worktree")
 	}
-	return fmt.Errorf("rm: unknown item type")
+	wt := *it.Worktree
+	mainDir := mainWorktreePath(wt.Path)
+	action, err := decideRm(wt)
+	if err != nil {
+		return err
+	}
+	if action == rmCancel {
+		return fmt.Errorf("cancelled")
+	}
+	// "close with tasks" still backs up .work/; it only skips the stub.
+	stub, trash, err := removeWithBackup(wt, action == rmPreserve)
+	if err != nil {
+		return err
+	}
+	reportPreserved(stub, trash)
+	pterm.Success.Printfln("removed %s", wt)
+	// If our cwd was the removed tree, emit main so the shell cds out.
+	if cwd, err := os.Getwd(); err == nil {
+		if _, err := os.Stat(cwd); err != nil && mainDir != "" {
+			emitPath(mainDir)
+		}
+	}
+	return nil
 }
 
 // runClean walks all worktrees, collects ones whose PR is merged or closed and
@@ -288,7 +204,7 @@ func runClean(c *cleanCmd) error {
 
 	// Remove phase.
 	for _, cand := range candidates {
-		if err := removeWorktree(cand.wt); err != nil {
+		if err := cleanRemove(cand.wt); err != nil {
 			pterm.Warning.Printfln("FAIL %s: %v", cand.wt, err)
 			continue
 		}
@@ -367,22 +283,20 @@ func resolveWorktree(name string) (worktree, error) {
 type rmAction int
 
 const (
-	rmConvert   rmAction = iota // preserve tasks into a task file, then remove
+	rmPreserve  rmAction = iota // keep tasks in the issue stub or ~/w/.trash, then remove
 	rmCloseWith                 // remove worktree, drop tasks with it
 	rmCancel                    // don't remove
 )
 
 // decideWorktreeRm inspects wt's plan for pending tasks. If any exist,
-// it prints the tasks and prompts the user to pick between converting
-// to a task file, closing anyway (tasks lost), or cancelling. When
-// there are no tasks (or no readable plan), returns rmConvert — the
-// caller's conversion step will no-op in that case. Honors --yes by
-// defaulting to rmConvert without prompting.
+// it prints them and prompts: keep them (in the issue's stub when the
+// plan has an issue, else a ~/w/.trash copy of .work/), close with them,
+// or cancel. With no tasks (or no readable plan) it returns rmPreserve,
+// which is then a no-op. Honors --yes by defaulting to rmPreserve.
 func decideWorktreeRm(wt worktree) (rmAction, error) {
-	planPath := path.Join(wt.Path, planFileName)
-	p, err := readPlan(planPath)
+	p, err := readPlan(planPathFor(wt.Path))
 	if err != nil || len(p.Tasks) == 0 {
-		return rmConvert, nil
+		return rmPreserve, nil
 	}
 	pterm.Warning.Printfln("%d task(s) left open on %s:", len(p.Tasks), relPath(wt.Path))
 	for _, t := range p.Tasks {
@@ -393,16 +307,19 @@ func decideWorktreeRm(wt worktree) (rmAction, error) {
 		pterm.Println("  • " + line)
 	}
 	if confirmYes {
-		return rmConvert, nil
+		return rmPreserve, nil
+	}
+	optKeep := "back up to ~/w/.trash (default)"
+	if _, ok := stubIssue(p); ok {
+		optKeep = "keep tasks in issue stub (default)"
 	}
 	const (
-		optConvert = "convert to task (default)"
-		optClose   = "close with tasks"
-		optCancel  = "cancel"
+		optClose  = "close with tasks"
+		optCancel = "cancel"
 	)
 	opt, err := pterm.DefaultInteractiveSelect.
-		WithOptions([]string{optConvert, optClose, optCancel}).
-		WithDefaultOption(optConvert).
+		WithOptions([]string{optKeep, optClose, optCancel}).
+		WithDefaultOption(optKeep).
 		Show()
 	if err != nil {
 		return rmCancel, fmt.Errorf("prompt: %w", err)
@@ -413,57 +330,15 @@ func decideWorktreeRm(wt worktree) (rmAction, error) {
 	case optCancel:
 		return rmCancel, nil
 	}
-	return rmConvert, nil
-}
-
-// convertPlanToTaskIfPending writes a copy of the worktree's plan into
-// ~/w/t/<status>/<N>.toml when tasks[] is non-empty, preserving the
-// plan's current status. If the plan is absent, unparseable, or has
-// no tasks, returns "" and nil (nothing to do). The original plan.toml
-// stays put; the caller is expected to remove the worktree next, which
-// deletes the original along with the rest of the tree.
-//
-// A worktree with status=closed but tasks[] still populated is upgraded
-// to `working` so the converted task surfaces in `work list` instead
-// of vanishing into the closed pile.
-func convertPlanToTaskIfPending(wt worktree) (string, error) {
-	planPath := path.Join(wt.Path, planFileName)
-	p, err := readPlan(planPath)
-	if err != nil {
-		// Missing or broken — nothing to convert.
-		return "", nil
-	}
-	if len(p.Tasks) == 0 {
-		return "", nil
-	}
-	if p.Status == statusClosed {
-		p.Status = statusWorking
-	}
-	if p.Status == "" {
-		p.Status = statusOpen
-	}
-	n, err := nextTaskNum()
-	if err != nil {
-		return "", fmt.Errorf("alloc task num: %w", err)
-	}
-	dir := taskDir(p.Status)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", fmt.Errorf("mkdir %s: %w", dir, err)
-	}
-	newPath := path.Join(dir, fmt.Sprintf("%d.toml", n))
-	p.Path = newPath
-	if err := writePlan(p); err != nil {
-		return "", fmt.Errorf("write converted task: %w", err)
-	}
-	return newPath, nil
+	return rmPreserve, nil
 }
 
 // closeMergedWorktree is the sync-side counterpart to `work rm` for
 // worktrees whose PR reached a terminal state (merged or closed): it
-// preserves any pending tasks[] by converting them to a task file
-// (status=working), removes the git worktree, and — when the tool's cwd
-// was inside the removed tree — writes the repo's main worktree as the
-// next cd-target so the shim can jump the user out cleanly.
+// preserves any pending tasks[] (see preservePending), removes the git
+// worktree, and — when the tool's cwd was inside the removed tree —
+// writes the next cd-target so the shim can jump the user out cleanly:
+// the issue stub when tasks went there, else the repo's main worktree.
 //
 // reason is "merged" or "closed" — used only for the log line.
 //
@@ -474,30 +349,17 @@ func closeMergedWorktree(wt worktree, reason string) error {
 		reason = "closed"
 	}
 	mainDir := mainWorktreePath(wt.Path)
-	converted, err := convertMergedPlanToTask(wt)
+	stub, trash, err := removeWithBackup(wt, true)
 	if err != nil {
-		return fmt.Errorf("convert plan: %w", err)
+		return err
 	}
-	if err := removeWorktree(wt); err != nil {
-		// Roll back the conversion so we don't orphan a task copy.
-		if converted != "" {
-			_ = os.Remove(converted)
-		}
-		return fmt.Errorf("remove worktree: %w", err)
-	}
-	if converted != "" {
-		pterm.Success.Printfln("closed %s (PR %s; pending tasks → %s)", wt, reason, relPath(converted))
-	} else {
-		pterm.Success.Printfln("closed %s (PR %s)", wt, reason)
-	}
-	// Pick a cd-target for the shell wrapper: if we preserved pending
-	// tasks, jump to the task's directory so the user lands on the new
-	// file. Otherwise fall back to the repo's main worktree.
+	pterm.Success.Printfln("closed %s (PR %s)", wt, reason)
+	reportPreserved(stub, trash)
 	if cwd, err := os.Getwd(); err == nil {
 		if _, statErr := os.Stat(cwd); statErr != nil {
 			target := mainDir
-			if converted != "" {
-				target = path.Dir(converted)
+			if stub != "" {
+				target = stub
 			}
 			if target != "" {
 				emitPath(target)
@@ -507,52 +369,54 @@ func closeMergedWorktree(wt worktree, reason string) error {
 	return nil
 }
 
-// convertMergedPlanToTask is like convertPlanToTaskIfPending but tailored
-// to the auto-close case: tasks[] are preserved as a task file in status
-// `working` (never closed), no prompt. Returns the new task path or ""
-// when the worktree had no pending tasks.
-func convertMergedPlanToTask(wt worktree) (string, error) {
-	planPath := path.Join(wt.Path, planFileName)
-	p, err := readPlan(planPath)
+// decideRm asks how to treat pending tasks on `work rm`. Tests swap it to
+// skip the prompt.
+var decideRm = decideWorktreeRm
+
+// removeWithBackup is the one way a worktree is removed: preservePending
+// copies .work/ to ~/w/.trash (and, with mergeTasks, moves pending tasks
+// into the issue stub), then the checkout is removed. A failed copy aborts
+// before removal. A failed removal leaves the copy and any stub merge in
+// place; both are harmless or idempotent, and the worktree still exists.
+func removeWithBackup(wt worktree, mergeTasks bool) (stub, trash string, err error) {
+	stub, trash, err = preservePending(wt, mergeTasks)
 	if err != nil {
-		return "", nil // missing / broken plan — nothing to preserve
+		return "", "", fmt.Errorf("back up %s: %w", wt, err)
 	}
-	if len(p.Tasks) == 0 {
-		return "", nil
+	if err := removeWorktree(wt); err != nil {
+		return stub, trash, fmt.Errorf("remove %s: %w", wt, err)
 	}
-	n, err := nextTaskNum()
-	if err != nil {
-		return "", fmt.Errorf("alloc task num: %w", err)
-	}
-	dir := taskDir(statusWorking)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", fmt.Errorf("mkdir %s: %w", dir, err)
-	}
-	newPath := path.Join(dir, fmt.Sprintf("%d.toml", n))
-	p.Status = statusWorking
-	p.Path = newPath
-	if err := writePlan(p); err != nil {
-		return "", fmt.Errorf("write task: %w", err)
-	}
-	return newPath, nil
+	return stub, trash, nil
 }
 
-// staleTasksToFile preserves a stale dir's pending tasks as a task file
-// and removes the source plan.toml so repeat syncs don't duplicate it.
-// Returns the new task path, or "" when there was nothing to preserve.
-func staleTasksToFile(wt worktree) (string, error) {
-	newPath, err := convertMergedPlanToTask(wt)
-	if err != nil || newPath == "" {
-		return newPath, err
+// cleanRemove removes one `work clean` candidate (its PR merged or
+// closed), keeping pending tasks the way auto-close does.
+func cleanRemove(wt worktree) error {
+	stub, trash, err := removeWithBackup(wt, true)
+	if err != nil {
+		return err
 	}
-	if err := os.Remove(path.Join(wt.Path, planFileName)); err != nil {
-		return newPath, fmt.Errorf("remove stale plan: %w", err)
-	}
-	return newPath, nil
+	reportPreserved(stub, trash)
+	return nil
 }
 
-// removeWorktree runs `git worktree remove` and cleans up an empty repo parent.
-func removeWorktree(wt worktree) error {
+// reportPreserved logs where preservePending put a worktree's tasks and
+// .work/ copy.
+func reportPreserved(stub, trash string) {
+	if stub != "" {
+		pterm.Success.Printfln("pending tasks kept → %s", relPath(stub))
+	}
+	if trash != "" {
+		pterm.Success.Printfln("backed up .work → %s", relPath(trash))
+	}
+}
+
+// removeWorktree removes a worktree's checkout. Tests swap it to avoid git.
+// Callers go through removeWithBackup so .work/ is copied first.
+var removeWorktree = gitRemoveWorktree
+
+// gitRemoveWorktree runs `git worktree remove` and cleans up an empty repo parent.
+func gitRemoveWorktree(wt worktree) error {
 	cmd := exec.Command("git", "-C", wt.Path, "worktree", "remove", wt.Path)
 	cmd.Stdout = os.Stderr
 	cmd.Stderr = os.Stderr

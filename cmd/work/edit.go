@@ -1,15 +1,17 @@
 package main
 
 import (
+	"errors"
 	"fmt"
-	"path"
-	"strings"
+	"os"
 
 	"github.com/pterm/pterm"
 )
 
 type editCmd struct {
-	Arg string `arg:"positional" help:"'.' for current worktree; empty → picker"`
+	Arg    string `arg:"positional" help:"'.' for current worktree; empty → picker"`
+	Review bool   `arg:"--review" help:"open .work/review.toml instead"`
+	Issue  bool   `arg:"--issue" help:"open the stub of the current plan's first issue"`
 	filterSpec
 }
 
@@ -20,8 +22,22 @@ type editCmd struct {
 // Type/status filters and --all (include closed) apply to picker mode
 // via the embedded filterSpec.
 func runEdit(c *editCmd) error {
+	if c.Issue {
+		if c.Arg != "." {
+			return fmt.Errorf(`edit --issue: expected "."; got %q`, c.Arg)
+		}
+		wt, err := currentWorktree()
+		if err != nil {
+			return fmt.Errorf("edit: %w", err)
+		}
+		path, err := issueStubPath(wt.Path)
+		if err != nil {
+			return fmt.Errorf("edit --issue: %w", err)
+		}
+		return editPlan(path, c.Review)
+	}
 	if c.Arg == "." {
-		return editCurrentPlan()
+		return editCurrentPlan(c.Review)
 	}
 	if c.Arg != "" {
 		return fmt.Errorf(`edit: expected "." or empty; got %q`, c.Arg)
@@ -29,9 +45,9 @@ func runEdit(c *editCmd) error {
 	return editPickedPlan(c)
 }
 
-// editPickedPlan shows a picker over the filtered inventory and opens
-// the selected item's plan.toml in $EDITOR. Worktree plan.toml files
-// are created on demand if missing; task files always already exist.
+// editPickedPlan shows a picker over the filtered inventory (worktrees and
+// stubs) and opens the selected item's plan in $EDITOR. A missing plan is
+// created on demand.
 func editPickedPlan(c *editCmd) error {
 	showWT, showCh := c.showKinds()
 	items, err := loadInventory(showWT, showCh)
@@ -51,70 +67,95 @@ func editPickedPlan(c *editCmd) error {
 	var planPath string
 	switch {
 	case it.Worktree != nil:
-		planPath = path.Join(it.Worktree.Path, planFileName)
-		if _, err := ensurePlanFile(planPath, it.Worktree.String(), it.Worktree.Branch); err != nil {
+		if _, err := ensurePlanFile(it.Worktree.Path, it.Worktree.String(), it.Worktree.Branch); err != nil {
 			return fmt.Errorf("edit: %w", err)
 		}
-	case it.Task != nil:
-		planPath = it.Task.Path
+		planPath = planPathFor(it.Worktree.Path)
 	default:
 		return fmt.Errorf("edit: unknown item")
 	}
-	if err := openInEditor(planPath); err != nil {
-		return err
-	}
-	if _, err := readPlan(planPath); err != nil {
-		pterm.Error.Printfln("%v", err)
-		return errPrinted
-	}
-	return nil
+	return editPlan(planPath, c.Review)
 }
 
-// editCurrentPlan opens the plan.toml of the current worktree in $EDITOR,
+// issueStubPath returns the stub meta.toml of the first issue in dir's
+// plan, where that issue's checklist lives.
+func issueStubPath(dir string) (string, error) {
+	p, err := readPlan(planPathFor(dir))
+	if err != nil {
+		return "", err
+	}
+	if len(p.Issues) == 0 {
+		return "", errors.New("no issue in this plan")
+	}
+	url := p.Issues[0].URL
+	sd, err := stubDir(url)
+	if err != nil {
+		return "", err
+	}
+	if !isStub(sd) {
+		return "", fmt.Errorf("no stub for %s: work new %s", url, url)
+	}
+	return metaPath(sd), nil
+}
+
+// editCurrentPlan opens the plan of the current worktree in $EDITOR,
 // then validates it and reports parse errors immediately.
-func editCurrentPlan() error {
+func editCurrentPlan(review bool) error {
 	wt, err := currentWorktree()
 	if err != nil {
 		return fmt.Errorf("edit: %w", err)
 	}
-	planPath := path.Join(wt.Path, planFileName)
-	if _, err := ensurePlanFile(planPath, wt.String(), wt.Branch); err != nil {
+	if _, err := ensurePlanFile(wt.Path, wt.String(), wt.Branch); err != nil {
 		return fmt.Errorf("edit: %w", err)
 	}
-	if err := openInEditor(planPath); err != nil {
+	return editPlan(planPathFor(wt.Path), review)
+}
+
+// editPlan opens planPath, or its review.toml when review is set, in
+// $EDITOR, then reads the whole plan back and reports parse errors.
+func editPlan(planPath string, review bool) error {
+	target := planPath
+	if review {
+		p, err := reviewEditPath(planPath)
+		if err != nil {
+			pterm.Error.Println(err)
+			return errPrinted
+		}
+		target = p
+	}
+	if err := openInEditor(target); err != nil {
 		return err
 	}
 	if _, err := readPlan(planPath); err != nil {
 		pterm.Error.Printfln("%v", err)
 		return errPrinted
 	}
+	homeWarnings(os.Stderr, planPath)
 	return nil
+}
+
+// reviewEditPath returns the review.toml next to a meta.toml plan.
+func reviewEditPath(planPath string) (string, error) {
+	if !isMetaPath(planPath) {
+		return "", errUnmigrated
+	}
+	return reviewPathFor(planPath), nil
 }
 
 // itemStatus returns the current status of an item (worktree reads plan.toml).
 func itemStatus(it inventoryItem) statusKind {
-	switch {
-	case it.Task != nil:
-		return it.Task.Status
-	case it.Worktree != nil:
-		if p, err := readPlan(path.Join(it.Worktree.Path, planFileName)); err == nil {
+	if it.Worktree != nil {
+		if p, err := readPlan(planPathFor(it.Worktree.Path)); err == nil {
 			return p.Status
 		}
-		return statusOpen
 	}
 	return statusOpen
 }
 
 // itemLabel returns the user-facing name of an item.
 func itemLabel(it inventoryItem) string {
-	switch {
-	case it.Worktree != nil:
+	if it.Worktree != nil {
 		return it.Worktree.String()
-	case it.Task != nil:
-		if it.Task.Title != "" {
-			return it.Task.Title
-		}
-		return strings.TrimSuffix(path.Base(it.Task.Path), ".toml")
 	}
 	return ""
 }

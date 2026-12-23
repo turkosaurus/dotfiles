@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"strings"
 
@@ -24,13 +25,15 @@ type args struct {
 	Edit    *editCmd    `arg:"subcommand:edit" help:"edit plan.toml (-a for batch status editor)"`
 	Clean   *cleanCmd   `arg:"subcommand:clean" help:"remove worktrees with merged/closed PRs"`
 	Rm      *rmCmd      `arg:"subcommand:rm" help:"remove a worktree"`
-	Promote *promoteCmd `arg:"subcommand:promote" help:"fold tasks into new worktree from current branch"`
 	Sync    *syncCmd    `arg:"subcommand:sync" help:"sync plan with github"`
+	Push    *pushCmd    `arg:"subcommand:push" help:"push pending footer changes to github"`
 	Install *installCmd `arg:"subcommand:install" help:"install the shim into your shellrc"`
 	Legend   *legendCmd   `arg:"subcommand:legend" help:"print the icon legend"`
 	Validate *validateCmd `arg:"subcommand:validate" help:"parse plan.toml (-a for every plan)"`
 	Config   *configCmd   `arg:"subcommand:config" help:"open ~/.config/work/config.toml in $EDITOR"`
 	Merge    *mergeCmd    `arg:"subcommand:merge" help:"merge multiple plans into one"`
+	Run      *runCmd      `arg:"subcommand:run" help:"review and run .work/<job>.sh, logging to .work/<job>.log"`
+	Meta     *metaCmd     `arg:"subcommand:meta" help:"read or replace .work/meta.toml as JSON (agent edit surface)"`
 }
 
 type configCmd struct{}
@@ -51,7 +54,8 @@ func (args) Description() string {
 var knownSubcommands = map[string]bool{
 	"pick": true, "new": true, "main": true, "-": true,
 	"status": true, "set": true, "edit": true, "rm": true, "clean": true, "list": true, "sync": true,
-	"install": true, "legend": true, "validate": true, "promote": true, "config": true, "merge": true,
+	"install": true, "legend": true, "validate": true, "config": true, "merge": true, "push": true,
+	"run": true, "meta": true,
 }
 
 // globalFlags are the top-level flags that must precede a subcommand.
@@ -204,6 +208,10 @@ func main() {
 	}
 
 	if err := dispatch(&a); err != nil {
+		var ee exitError
+		if errors.As(err, &ee) {
+			os.Exit(ee.code)
+		}
 		// Empty message = the subcommand already printed. Non-empty = summary
 		// exit reason; print once here.
 		if err.Error() != "" {
@@ -231,14 +239,14 @@ func dispatch(a *args) error {
 		return runEdit(a.Edit)
 	case a.Rm != nil:
 		return runRm(a.Rm)
-	case a.Promote != nil:
-		return runPromote(a.Promote)
 	case a.Clean != nil:
 		return runClean(a.Clean)
 	case a.List != nil:
 		return runList(a.List)
 	case a.Sync != nil:
 		return runSync(a.Sync)
+	case a.Push != nil:
+		return runPush(a.Push)
 	case a.Install != nil:
 		return runInstall(a.Install)
 	case a.Legend != nil:
@@ -249,6 +257,10 @@ func dispatch(a *args) error {
 		return runConfig(a.Config)
 	case a.Merge != nil:
 		return runMerge(a.Merge)
+	case a.Run != nil:
+		return runRun(a.Run)
+	case a.Meta != nil:
+		return runMeta(a.Meta)
 	}
 	// Fallthrough (shouldn't happen: preprocessArgs inserts "pick" for no-args).
 	return runPick(&pickCmd{})

@@ -250,6 +250,7 @@ func pr(rawURL string) (PR, []ghIssue, error) {
 			PullRequest struct {
 				Title                   string
 				URL                     string
+				State                   string
 				Mergeable               string
 				IsDraft                 bool
 				ClosingIssuesReferences struct {
@@ -320,6 +321,7 @@ func pr(rawURL string) (PR, []ghIssue, error) {
 	return PR{
 		Title:     p.Title,
 		URL:       p.URL,
+		State:     p.State,
 		Mergeable: mergeable,
 		Comments:  comments,
 	}, closes, nil

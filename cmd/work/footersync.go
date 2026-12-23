@@ -1,0 +1,972 @@
+package main
+
+import (
+	"bytes"
+	"crypto/sha1"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+)
+
+// mergeResult is the outcome of a three-way merge of checked state.
+// Local is the merged state to apply locally; PushFooter reports that the
+// merged footer differs from GitHub's; PullChanges lists keys taken from
+// GitHub; Conflict, when set, means nothing may be written for this URL.
+type mergeResult struct {
+	Local       checkState
+	PushFooter  bool
+	PullChanges []string
+	Conflict    string
+}
+
+// mergeChecks merges checked state between base (the last footer sync
+// agreed on with GitHub, "" when never synced), local (rendered from the
+// plan), and remote (the footer on GitHub, "" when absent).
+//
+// Structure: when remote and local list different items, the change is
+// local (pushed) if remote still matches base, else a conflict. Checks: per
+// item, a change on one side wins; differing values with no base to tell
+// which side changed are a conflict.
+func mergeChecks(base, local, remote string) mergeResult {
+	lc, rc, bc := parseChecks(local), parseChecks(remote), parseChecks(base)
+	ls, rs := footerShape(local), footerShape(remote)
+	if remote == "" && base == "" {
+		return mergeResult{Local: lc, PushFooter: local != ""}
+	}
+	structural := !slices.Equal(ls, rs)
+	if structural && !slices.Equal(rs, footerShape(base)) {
+		return mergeResult{Conflict: shapeConflict(ls, rs)}
+	}
+	merged := checkState{}
+	var pulled, clashes []string
+	for _, k := range ls {
+		l := lc[k]
+		r, inRemote := rc[k]
+		b, inBase := bc[k]
+		switch {
+		case !inRemote || l == r:
+			merged[k] = l
+		case !inBase:
+			clashes = append(clashes, fmt.Sprintf("%s (local %s, GitHub %s, no earlier sync)",
+				keyLabel(k), checkbox(l), checkbox(r)))
+		case l == b:
+			merged[k] = r
+			pulled = append(pulled, k)
+		default:
+			merged[k] = l
+		}
+	}
+	if len(clashes) > 0 {
+		return mergeResult{Conflict: "checked state differs: " + strings.Join(clashes, "; ")}
+	}
+	push := structural
+	for _, k := range ls {
+		if merged[k] != rc[k] {
+			push = true
+		}
+	}
+	return mergeResult{Local: merged, PushFooter: push, PullChanges: pulled}
+}
+
+// shapeConflict describes items present on only one side.
+func shapeConflict(local, remote []string) string {
+	var parts []string
+	for _, k := range remote {
+		if !slices.Contains(local, k) {
+			parts = append(parts, "only on GitHub: "+keyLabel(k))
+		}
+	}
+	for _, k := range local {
+		if !slices.Contains(remote, k) {
+			parts = append(parts, "only local: "+keyLabel(k))
+		}
+	}
+	if len(parts) == 0 {
+		parts = append(parts, "items reordered")
+	}
+	return "footer items changed on both sides: " + strings.Join(parts, "; ")
+}
+
+// keyLabel renders a checkState key as "Section: text".
+func keyLabel(k string) string {
+	return strings.Replace(k, "\x00", ": ", 1)
+}
+
+// applyIssueChecks sets Done on the issue's deliverables and items whose
+// key is in cs.
+func applyIssueChecks(iss *Issue, cs checkState) {
+	for i := range iss.Deliverable {
+		if v, ok := cs[sectionDeliverables+"\x00"+iss.Deliverable[i].Text]; ok {
+			iss.Deliverable[i].Done = v
+		}
+	}
+	applyItemChecks(iss.Change, sectionChange, cs)
+	applyItemChecks(iss.Deploy, sectionDeploy, cs)
+}
+
+// applyPRChecks sets Done on the PR's items whose key is in cs.
+func applyPRChecks(pr *PR, cs checkState) {
+	applyItemChecks(pr.Change, sectionChange, cs)
+	applyItemChecks(pr.Deploy, sectionDeploy, cs)
+}
+
+func applyItemChecks(items []item, section string, cs checkState) {
+	for i := range items {
+		if v, ok := cs[section+"\x00"+items[i].Action]; ok {
+			items[i].Done = v
+		}
+	}
+}
+
+// bodyStore reads and writes issue and PR bodies on GitHub.
+type bodyStore interface {
+	Body(url string) (string, error)
+	SetBody(url, body string) error
+}
+
+// ghBodyStore is the bodyStore backed by the gh CLI.
+type ghBodyStore struct{}
+
+// ghKind returns "pr" or "issue" for a GitHub URL.
+func ghKind(url string) (string, error) {
+	switch {
+	case prURLRe.MatchString(url):
+		return "pr", nil
+	case issueURLRe.MatchString(url):
+		return "issue", nil
+	}
+	return "", fmt.Errorf("not an issue or PR url: %q", url)
+}
+
+func (ghBodyStore) Body(url string) (string, error) {
+	kind, err := ghKind(url)
+	if err != nil {
+		return "", err
+	}
+	out, err := exec.Command("gh", kind, "view", url, "--json", "body", "--jq", ".body").Output()
+	if err != nil {
+		return "", fmt.Errorf("gh %s view %s: %w", kind, url, err)
+	}
+	// --jq adds one newline after the value.
+	return strings.TrimSuffix(string(out), "\n"), nil
+}
+
+func (ghBodyStore) SetBody(url, body string) error {
+	kind, err := ghKind(url)
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command("gh", kind, "edit", url, "--body-file", "-")
+	cmd.Stdin = strings.NewReader(body)
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("gh %s edit %s: %w", kind, url, err)
+	}
+	return nil
+}
+
+// issueLookup and prLookup fetch an issue or PR from GitHub. Tests swap
+// them for fakes.
+var (
+	issueLookup = issue
+	prLookup    = pr
+)
+
+// basePath is where the last footer agreed with GitHub for url is kept.
+func basePath(dir, url string) string {
+	sum := sha1.Sum([]byte(url))
+	return filepath.Join(dir, workDirName, "sync", hex.EncodeToString(sum[:])[:12]+".md")
+}
+
+// readBase returns the stored base footer for url, or "" when none.
+func readBase(dir, url string) string {
+	data, err := os.ReadFile(basePath(dir, url))
+	if err != nil {
+		return ""
+	}
+	return string(data)
+}
+
+// writeBase stores footer as the base for url.
+func writeBase(dir, url, footer string) error {
+	p := basePath(dir, url)
+	if err := os.MkdirAll(filepath.Dir(p), workDirMode); err != nil {
+		return fmt.Errorf("write base: %w", err)
+	}
+	if err := os.WriteFile(p, []byte(footer), planFileMode); err != nil {
+		return fmt.Errorf("write base: %w", err)
+	}
+	return nil
+}
+
+// footerReport is what a footer pass did, for the caller to print.
+type footerReport struct {
+	Pulled    []string // "<url>: <item>" taken from GitHub
+	Pushed    []string // URLs whose footer was written
+	Pending   int      // pushes not made
+	Conflicts []string // "<url>: <why>" plus the footer diff
+	Aborted   []string // "<url>: <why>"
+	Notes     []string // drift, folds, and merged-but-open reports
+	Ready     []string // issue URLs ready to close
+}
+
+// issueInfo is an issue as fetched from GitHub, with the PRs GitHub links
+// as closing it. The sync refresh pass collects these so the footer pass
+// does not fetch the same issue twice.
+type issueInfo struct {
+	issue  Issue
+	linked []ghPR
+}
+
+// footerWorkers bounds the concurrent GitHub reads of a footer pass.
+var footerWorkers = 8
+
+// pendingPush is a footer write waiting for confirmation.
+type pendingPush struct {
+	dir, url, firstBody, remote, footer string
+}
+
+// footerHome is one plan in a footer pass: a stub, which holds its issue's
+// checklist, or a worktree, which holds PRs. edits and bases are what the
+// pass writes back.
+type footerHome struct {
+	dir   string
+	plan  plan
+	edits planEdits
+	bases map[string]string // url → footer agreed with GitHub
+}
+
+// planEdits are the only changes a footer pass makes to a plan: ticks
+// pulled from GitHub or set by a merged PR, and drift deliverables. They
+// are applied to a fresh read of the plan, so edits made while the pass
+// ran are kept.
+type planEdits struct {
+	ticks   map[string]checkState    // issue or PR URL → key → done
+	appends map[string][]deliverable // issue URL → drift deliverables
+}
+
+func (e *planEdits) tick(url, key string, done bool) {
+	if e.ticks == nil {
+		e.ticks = map[string]checkState{}
+	}
+	if e.ticks[url] == nil {
+		e.ticks[url] = checkState{}
+	}
+	e.ticks[url][key] = done
+}
+
+func (e *planEdits) add(url string, d deliverable) {
+	if e.appends == nil {
+		e.appends = map[string][]deliverable{}
+	}
+	e.appends[url] = append(e.appends[url], d)
+}
+
+func (e planEdits) empty() bool {
+	return len(e.ticks) == 0 && len(e.appends) == 0
+}
+
+// apply adds the drift deliverables an issue lacks, then sets the ticks.
+func (e planEdits) apply(p *plan) {
+	for i := range p.Issues {
+		iss := &p.Issues[i]
+		for _, d := range e.appends[iss.URL] {
+			if !slices.ContainsFunc(iss.Deliverable, func(x deliverable) bool { return x.Text == d.Text }) {
+				iss.Deliverable = append(iss.Deliverable, d)
+			}
+		}
+		applyIssueChecks(iss, e.ticks[iss.URL])
+	}
+	for i := range p.PRs {
+		applyPRChecks(&p.PRs[i], e.ticks[p.PRs[i].URL])
+	}
+}
+
+// footerTarget is one issue or PR whose footer is synced. info, body, and
+// their errors are filled by the concurrent read.
+type footerTarget struct {
+	home   *footerHome
+	url    string
+	issue  int  // index into home.plan.Issues, or -1
+	pr     int  // index into home.plan.PRs, or -1
+	cached bool // info came from the refresh pass
+	lookup bool // the issue still has to be fetched
+
+	info    issueInfo
+	infoErr error
+	body    string
+	bodyErr error
+}
+
+// footerPass syncs the footers of a set of plans. Issues are synced only
+// from their stubs and PRs only from the plan holding them.
+type footerPass struct {
+	store   bodyStore
+	fetched map[string]issueInfo
+	homes   []*footerHome
+	states  map[string]string // PR URL → state, from plans and lookups
+	rep     *footerReport
+}
+
+// collectFooters is the read side of a footer pass over dirs: it pulls
+// ticks and drift into each plan (re-read before writing) and returns the
+// pushes that would bring GitHub up to date. fetched holds issues the
+// caller already fetched; may be nil.
+func collectFooters(dirs []string, store bodyStore, fetched map[string]issueInfo, rep *footerReport) ([]pendingPush, error) {
+	ps := &footerPass{store: store, fetched: fetched, states: map[string]string{}, rep: rep}
+	ps.loadHomes(dirs)
+	targets := ps.targets()
+	ps.read(targets)
+	var pushes []pendingPush
+	for _, t := range targets {
+		if push, ok := ps.sync(t); ok {
+			pushes = append(pushes, push)
+		}
+	}
+	for _, h := range ps.homes {
+		if err := h.save(); err != nil {
+			return nil, err
+		}
+	}
+	for _, h := range ps.homes {
+		for _, iss := range h.plan.Issues {
+			if isHome(h.dir, iss.URL) && readyIssue(iss, ps.findPR) && !slices.Contains(rep.Ready, iss.URL) {
+				rep.Ready = append(rep.Ready, iss.URL)
+			}
+		}
+	}
+	return pushes, nil
+}
+
+// loadHomes reads each dir's plan plus the stub of every issue those plans
+// link. An issue with no stub gets one only when the refresh pass saw
+// drift for it, since the drift deliverable needs a home.
+func (ps *footerPass) loadHomes(dirs []string) {
+	seen := map[string]bool{}
+	add := func(dir string) *footerHome {
+		dir = filepath.Clean(dir)
+		if seen[dir] {
+			return nil
+		}
+		seen[dir] = true
+		p, err := readPlan(metaPath(dir))
+		if err != nil {
+			ps.rep.Aborted = append(ps.rep.Aborted, fmt.Sprintf("%s: %v", dir, err))
+			return nil
+		}
+		h := &footerHome{dir: dir, plan: p, bases: map[string]string{}}
+		ps.homes = append(ps.homes, h)
+		for _, pr := range p.PRs {
+			if pr.URL != "" && pr.State != "" {
+				ps.states[pr.URL] = pr.State
+			}
+		}
+		return h
+	}
+	for _, dir := range dirs {
+		h := add(dir)
+		if h == nil {
+			continue
+		}
+		for _, iss := range h.plan.Issues {
+			sd, err := stubDir(iss.URL)
+			if err != nil || isHome(h.dir, iss.URL) {
+				continue
+			}
+			if !isStub(sd) {
+				info, ok := ps.fetched[iss.URL]
+				if !ok || len(info.linked) == 0 {
+					continue
+				}
+				if _, err := ensureStub(iss); err != nil {
+					ps.rep.Notes = append(ps.rep.Notes, fmt.Sprintf("%s: %v", iss.URL, err))
+					continue
+				}
+				repo, num, _ := issueRef(iss.URL)
+				ps.rep.Notes = append(ps.rep.Notes, fmt.Sprintf("stub %s:%d created for %s", repo, num, iss.URL))
+			}
+			add(sd)
+		}
+	}
+}
+
+// targets lists every issue in its stub and every PR, issues first so a
+// drift deliverable reaches its PR's Closes line in the same pass. A
+// target with nothing to render and no stored base is skipped, with no
+// GitHub call. A PR in more than one plan is synced from the first.
+func (ps *footerPass) targets() []*footerTarget {
+	var issues, prs []*footerTarget
+	seen := map[string]bool{}
+	for _, h := range ps.homes {
+		for i := range h.plan.Issues {
+			url := h.plan.Issues[i].URL
+			if !isHome(h.dir, url) || seen[url] {
+				continue
+			}
+			seen[url] = true
+			info, cached := ps.fetched[url]
+			if cached {
+				ps.drift(h, i, info)
+			}
+			if !hasChecklist(h.plan.Issues[i]) && readBase(h.dir, url) == "" {
+				continue
+			}
+			issues = append(issues, &footerTarget{home: h, url: url, issue: i, pr: -1,
+				cached: cached, lookup: !cached && issueURLRe.MatchString(url), info: info})
+		}
+	}
+	for _, h := range ps.homes {
+		for i, pr := range h.plan.PRs {
+			if pr.URL == "" || seen[pr.URL] {
+				continue
+			}
+			seen[pr.URL] = true
+			t := &footerTarget{home: h, url: pr.URL, issue: -1, pr: i}
+			if ps.render(t) == "" && readBase(h.dir, pr.URL) == "" {
+				continue
+			}
+			prs = append(prs, t)
+		}
+	}
+	return append(issues, prs...)
+}
+
+// read fetches every target's body, and its issue when needed, with at
+// most footerWorkers requests in flight.
+func (ps *footerPass) read(targets []*footerTarget) {
+	sem := make(chan struct{}, max(footerWorkers, 1))
+	var wg sync.WaitGroup
+	for _, t := range targets {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			if t.lookup {
+				iss, linked, err := issueLookup(t.url)
+				t.info, t.infoErr = issueInfo{issue: iss, linked: linked}, err
+			}
+			t.body, t.bodyErr = ps.store.Body(t.url)
+		}()
+	}
+	wg.Wait()
+}
+
+// sync merges one target's footer with GitHub's, recording pulled ticks,
+// and returns the push it needs, if any. Conflicts, malformed footers, and
+// text that cannot be rendered safely write nothing for the URL.
+func (ps *footerPass) sync(t *footerTarget) (pendingPush, bool) {
+	h, rep := t.home, ps.rep
+	if t.issue >= 0 {
+		haveInfo := t.cached || t.lookup && t.infoErr == nil
+		if t.lookup && t.infoErr != nil {
+			rep.Notes = append(rep.Notes, fmt.Sprintf("%s: %v", t.url, t.infoErr))
+		} else if t.lookup {
+			ps.drift(h, t.issue, t.info)
+		}
+		ps.tickMerged(h, t.issue, t.info, haveInfo)
+	}
+	if err := ps.targetError(t); err != nil {
+		rep.Conflicts = append(rep.Conflicts, fmt.Sprintf("%s: cannot render footer: %v", t.url, err))
+		return pendingPush{}, false
+	}
+	if t.bodyErr != nil {
+		rep.Aborted = append(rep.Aborted, fmt.Sprintf("%s: %v", t.url, t.bodyErr))
+		return pendingPush{}, false
+	}
+	remote, _, err := extractFooter(t.body)
+	if err != nil {
+		rep.Conflicts = append(rep.Conflicts, fmt.Sprintf("%s: %v", t.url, err))
+		return pendingPush{}, false
+	}
+	local := ps.render(t)
+	r := mergeChecks(normalizeEOL(readBase(h.dir, t.url)), local, remote)
+	if r.Conflict != "" {
+		rep.Conflicts = append(rep.Conflicts, fmt.Sprintf("%s: %s\n%s",
+			t.url, r.Conflict, lineDiff(remote, local)))
+		return pendingPush{}, false
+	}
+	if t.issue >= 0 {
+		applyIssueChecks(&h.plan.Issues[t.issue], r.Local)
+	} else {
+		applyPRChecks(&h.plan.PRs[t.pr], r.Local)
+	}
+	for _, k := range r.PullChanges {
+		h.edits.tick(t.url, k, r.Local[k])
+		rep.Pulled = append(rep.Pulled, t.url+": "+keyLabel(k))
+	}
+	merged := ps.render(t)
+	if r.PushFooter && merged != remote {
+		return pendingPush{dir: h.dir, url: t.url, firstBody: t.body, remote: remote, footer: merged}, true
+	}
+	if remote != "" {
+		h.bases[t.url] = remote
+	}
+	return pendingPush{}, false
+}
+
+// drift appends `closes <url>` for each PR GitHub reports as closing the
+// issue that its deliverables miss.
+func (ps *footerPass) drift(h *footerHome, i int, info issueInfo) {
+	iss := &h.plan.Issues[i]
+	for _, l := range info.linked {
+		if l.URL == "" || slices.ContainsFunc(iss.Deliverable, func(d deliverable) bool {
+			u, ok := deliverablePR(d.Text)
+			return ok && u == l.URL
+		}) {
+			continue
+		}
+		d := deliverable{Text: "closes " + l.URL}
+		iss.Deliverable = append(iss.Deliverable, d)
+		h.edits.add(iss.URL, d)
+		ps.rep.Notes = append(ps.rep.Notes, fmt.Sprintf("drift: %s closes %s on GitHub; added closes %s",
+			l.URL, iss.URL, l.URL))
+	}
+}
+
+// tickMerged ticks PR and `closes` deliverables whose PR merged, and notes
+// `closes` PRs that merged while the issue is still open.
+func (ps *footerPass) tickMerged(h *footerHome, i int, info issueInfo, haveInfo bool) {
+	iss := &h.plan.Issues[i]
+	for j := range iss.Deliverable {
+		d := &iss.Deliverable[j]
+		url, ok := deliverablePR(d.Text)
+		if !ok {
+			continue
+		}
+		state, err := ps.prState(url)
+		if err != nil {
+			ps.rep.Notes = append(ps.rep.Notes, fmt.Sprintf("%s: %v", url, err))
+			continue
+		}
+		if state != "MERGED" {
+			continue
+		}
+		if !d.Done {
+			d.Done = true
+			h.edits.tick(iss.URL, sectionDeliverables+"\x00"+d.Text, true)
+		}
+		if _, closes := closesTarget(d.Text); closes && haveInfo && !info.issue.Closed {
+			ps.rep.Notes = append(ps.rep.Notes, fmt.Sprintf("%s merged but %s is still open", url, iss.URL))
+		}
+	}
+}
+
+// prState returns a PR's state (OPEN, MERGED, CLOSED) from the pass's
+// plans, else from GitHub, caching lookups.
+func (ps *footerPass) prState(url string) (string, error) {
+	if s, ok := ps.states[url]; ok {
+		return s, nil
+	}
+	pr, _, err := prLookup(url)
+	if err != nil {
+		return "", err
+	}
+	ps.states[url] = pr.State
+	return pr.State, nil
+}
+
+// issueFor returns the entry holding url's checklist: from the pass when
+// its stub is loaded, else from the stub on disk, else iss.
+func (ps *footerPass) issueFor(iss Issue) Issue {
+	for _, h := range ps.homes {
+		if !isHome(h.dir, iss.URL) {
+			continue
+		}
+		for _, x := range h.plan.Issues {
+			if x.URL == iss.URL {
+				return x
+			}
+		}
+	}
+	return stubIssueFor(iss)
+}
+
+// closesRefs returns the issue references a PR's footer must carry as
+// Closes lines: every issue in p whose stub lists `closes <prURL>`.
+func (ps *footerPass) closesRefs(p plan, prURL string) []string {
+	var refs []string
+	for _, iss := range p.Issues {
+		for _, d := range ps.issueFor(iss).Deliverable {
+			if target, ok := closesTarget(d.Text); ok && target == prURL {
+				refs = append(refs, issueRefFrom(iss.URL, prURL))
+			}
+		}
+	}
+	return refs
+}
+
+// render renders t's footer as it stands in the pass.
+func (ps *footerPass) render(t *footerTarget) string {
+	h := t.home
+	if t.issue >= 0 {
+		return renderIssueFooter(h.plan.Issues[t.issue], h.dir)
+	}
+	pr := h.plan.PRs[t.pr]
+	return renderPRFooter(pr, ps.closesRefs(h.plan, pr.URL), h.dir)
+}
+
+// targetError reports text in t that render cannot render safely.
+func (ps *footerPass) targetError(t *footerTarget) error {
+	h := t.home
+	if t.issue >= 0 {
+		return issueFooterError(h.plan.Issues[t.issue])
+	}
+	pr := h.plan.PRs[t.pr]
+	return prFooterError(pr, ps.closesRefs(h.plan, pr.URL))
+}
+
+// findPR returns the [[pr]] entry for url from the pass, else from any
+// plan under ~/w.
+func (ps *footerPass) findPR(url string) (PR, bool) {
+	for _, h := range ps.homes {
+		for _, pr := range h.plan.PRs {
+			if pr.URL == url {
+				return pr, true
+			}
+		}
+	}
+	return findPR(plan{}, url)
+}
+
+// save applies h's edits to a fresh read of its plan, writes it when that
+// changed anything, and only then stores the agreed bases.
+func (h *footerHome) save() error {
+	if !h.edits.empty() {
+		fresh, err := readPlan(metaPath(h.dir))
+		if err != nil {
+			return fmt.Errorf("footers %s: %w", h.dir, err)
+		}
+		before := jsonTree(fresh)
+		h.edits.apply(&fresh)
+		if !reflect.DeepEqual(jsonTree(fresh), before) {
+			if err := writePlan(fresh); err != nil {
+				return fmt.Errorf("footers %s: %w", h.dir, err)
+			}
+		}
+	}
+	for url, footer := range h.bases {
+		if err := writeBase(h.dir, url, footer); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// pushFooters writes each push: it re-reads the body and aborts that URL
+// if it changed since it was first read, else splices in the footer and
+// stores the base.
+func pushFooters(pushes []pendingPush, store bodyStore, rep *footerReport) error {
+	for _, ps := range pushes {
+		now, err := store.Body(ps.url)
+		if err != nil {
+			rep.Aborted = append(rep.Aborted, fmt.Sprintf("%s: %v", ps.url, err))
+			continue
+		}
+		if now != ps.firstBody {
+			rep.Aborted = append(rep.Aborted, ps.url+": changed on GitHub while syncing")
+			continue
+		}
+		body, err := spliceFooter(now, ps.footer)
+		if err != nil {
+			rep.Conflicts = append(rep.Conflicts, fmt.Sprintf("%s: %v", ps.url, err))
+			continue
+		}
+		if err := store.SetBody(ps.url, body); err != nil {
+			rep.Aborted = append(rep.Aborted, fmt.Sprintf("%s: %v", ps.url, err))
+			continue
+		}
+		if err := writeBase(ps.dir, ps.url, ps.footer); err != nil {
+			return err
+		}
+		rep.Pushed = append(rep.Pushed, ps.url)
+	}
+	return nil
+}
+
+// pushSummary is the URL and footer diff of every push, shown before the
+// one confirmation.
+func pushSummary(pushes []pendingPush) string {
+	var b strings.Builder
+	for _, ps := range pushes {
+		fmt.Fprintf(&b, "%s\n%s\n", ps.url, lineDiff(ps.remote, ps.footer))
+	}
+	return b.String()
+}
+
+// stubIssueFor returns iss as its stub holds it, checklist included, or
+// iss itself when there is no stub.
+func stubIssueFor(iss Issue) Issue {
+	sd, err := stubDir(iss.URL)
+	if err != nil {
+		return iss
+	}
+	sp, err := readPlan(metaPath(sd))
+	if err != nil {
+		return iss
+	}
+	for _, x := range sp.Issues {
+		if x.URL == iss.URL {
+			return x
+		}
+	}
+	return iss
+}
+
+// readyIssues lists the open issues in p, read from their stubs, whose
+// `closes` PRs are all ticked (merged) with every deploy item done. PRs
+// are found in p, then in any plan under ~/w. Uses local state only.
+func readyIssues(p plan) []string {
+	var out []string
+	for _, iss := range p.Issues {
+		if readyIssue(stubIssueFor(iss), func(url string) (PR, bool) { return findPR(p, url) }) &&
+			!slices.Contains(out, iss.URL) {
+			out = append(out, iss.URL)
+		}
+	}
+	return out
+}
+
+// readyIssue reports whether iss is open with at least one `closes`
+// deliverable, all ticked, and their PRs' deploy items all done.
+func readyIssue(iss Issue, find func(url string) (PR, bool)) bool {
+	if iss.Closed {
+		return false
+	}
+	closing := 0
+	for _, d := range iss.Deliverable {
+		url, ok := closesTarget(d.Text)
+		if !ok {
+			continue
+		}
+		closing++
+		pr, found := find(url)
+		if !d.Done || !found || slices.ContainsFunc(pr.Deploy, func(it item) bool { return !it.Done }) {
+			return false
+		}
+	}
+	return closing > 0
+}
+
+// closesTarget returns the PR URL of a `closes <url>` deliverable.
+func closesTarget(text string) (string, bool) {
+	rest, ok := strings.CutPrefix(text, "closes ")
+	if !ok || !prURLRe.MatchString(strings.TrimSpace(rest)) {
+		return "", false
+	}
+	return strings.TrimSpace(rest), true
+}
+
+// deliverablePR returns the PR a deliverable names: a bare PR URL or a
+// `closes <url>` line.
+func deliverablePR(text string) (string, bool) {
+	if prURLRe.MatchString(strings.TrimSpace(text)) {
+		return strings.TrimSpace(text), true
+	}
+	return closesTarget(text)
+}
+
+// issueRefFrom formats issueURL for a Closes line in prURL's repo: `#N`
+// in the same repo, else `owner/repo#N`.
+func issueRefFrom(issueURL, prURL string) string {
+	io, ir, n, err := parseGHURL(issueURL)
+	if err != nil {
+		return issueURL
+	}
+	po, pr, _, err := parseGHURL(prURL)
+	if err == nil && io == po && ir == pr {
+		return "#" + strconv.Itoa(n)
+	}
+	return fmt.Sprintf("%s/%s#%d", io, ir, n)
+}
+
+// findPR returns the [[pr]] entry for url from p, else from any plan under
+// ~/w.
+func findPR(p plan, url string) (PR, bool) {
+	for _, pr := range p.PRs {
+		if pr.URL == url {
+			return pr, true
+		}
+	}
+	paths, err := planGlob()
+	if err != nil {
+		return PR{}, false
+	}
+	for _, path := range paths {
+		other, err := readPlan(path)
+		if err != nil {
+			continue
+		}
+		for _, pr := range other.PRs {
+			if pr.URL == url {
+				return pr, true
+			}
+		}
+	}
+	return PR{}, false
+}
+
+// lineDiff is a minimal unified-style diff of two footers: unchanged lines
+// prefixed with a space, removed with -, added with +.
+func lineDiff(a, b string) string {
+	al, bl := splitLines(a), splitLines(b)
+	// Longest common subsequence table.
+	lcs := make([][]int, len(al)+1)
+	for i := range lcs {
+		lcs[i] = make([]int, len(bl)+1)
+	}
+	for i := len(al) - 1; i >= 0; i-- {
+		for j := len(bl) - 1; j >= 0; j-- {
+			if al[i] == bl[j] {
+				lcs[i][j] = lcs[i+1][j+1] + 1
+			} else {
+				lcs[i][j] = max(lcs[i+1][j], lcs[i][j+1])
+			}
+		}
+	}
+	var out bytes.Buffer
+	i, j := 0, 0
+	for i < len(al) || j < len(bl) {
+		switch {
+		case i < len(al) && j < len(bl) && al[i] == bl[j]:
+			out.WriteString(" " + al[i] + "\n")
+			i++
+			j++
+		case j < len(bl) && (i == len(al) || lcs[i][j+1] >= lcs[i+1][j]):
+			out.WriteString("+" + bl[j] + "\n")
+			j++
+		default:
+			out.WriteString("-" + al[i] + "\n")
+			i++
+		}
+	}
+	return out.String()
+}
+
+func splitLines(s string) []string {
+	if s == "" {
+		return nil
+	}
+	return strings.Split(s, "\n")
+}
+
+// refreshIssue updates an issue entry from a fresh GitHub fetch without
+// losing what only lives locally: checklists and the project stamp.
+func refreshIssue(old, fresh Issue) Issue {
+	old.Title = fresh.Title
+	if fresh.URL != "" {
+		old.URL = fresh.URL
+	}
+	old.Closed = fresh.Closed
+	return old
+}
+
+// footerConfirm returns the confirm step for footer pushes: it prints the
+// summary to w and asks [y/N] on the terminal. --yes never answers it.
+func footerConfirm(w io.Writer) func(summary string) bool {
+	return func(summary string) bool {
+		fmt.Fprint(w, summary)
+		return confirmAlways("push these footers to GitHub?")
+	}
+}
+
+// footerSync is the footer pass of `work sync`: it folds worktree issue
+// checklists into their stubs, pulls ticks and drift into every plan, and
+// reports pending pushes. It never writes to GitHub and never prompts.
+func footerSync(w io.Writer, dirs []string, store bodyStore, fetched map[string]issueInfo) error {
+	var rep footerReport
+	for _, dir := range dirs {
+		if isStub(dir) {
+			continue
+		}
+		folded, err := foldChecklists(dir)
+		if err != nil {
+			rep.Aborted = append(rep.Aborted, fmt.Sprintf("%s: %v", dir, err))
+			continue
+		}
+		for _, url := range folded {
+			rep.Notes = append(rep.Notes, fmt.Sprintf("folded %s checklist from %s into its stub",
+				url, relPath(dir)))
+		}
+	}
+	pushes, err := collectFooters(dirs, store, fetched, &rep)
+	rep.Pending = len(pushes)
+	printFooterReport(w, rep)
+	if rep.Pending > 0 {
+		fmt.Fprintln(w, pendingLine(rep.Pending))
+	}
+	if err != nil {
+		return fmt.Errorf("footers: %w", err)
+	}
+	return nil
+}
+
+// pendingLine reports n footer pushes waiting for work push.
+func pendingLine(n int) string {
+	if n == 1 {
+		return "1 footer push pending: work push"
+	}
+	return fmt.Sprintf("%d footer pushes pending: work push", n)
+}
+
+// footerPush is `work push`: it refuses without a terminal, collects the
+// same pushes `work sync` reports, shows them in one summary, and pushes
+// on [y/N] with the re-read guard.
+func footerPush(w io.Writer, dirs []string, store bodyStore, terminal bool, confirm func(summary string) bool) error {
+	if !terminal {
+		fmt.Fprintln(w, "push: needs a terminal to confirm")
+		return exitWith(1)
+	}
+	var rep footerReport
+	pushes, err := collectFooters(dirs, store, nil, &rep)
+	if err != nil {
+		printFooterReport(w, rep)
+		return fmt.Errorf("push: %w", err)
+	}
+	switch {
+	case len(pushes) == 0:
+		fmt.Fprintln(w, "push: nothing to push")
+	case !confirm(pushSummary(pushes)):
+		rep.Pending = len(pushes)
+	default:
+		err = pushFooters(pushes, store, &rep)
+	}
+	printFooterReport(w, rep)
+	if rep.Pending > 0 {
+		fmt.Fprintf(w, "push declined (%d pending)\n", rep.Pending)
+	}
+	if err != nil {
+		return fmt.Errorf("push: %w", err)
+	}
+	return nil
+}
+
+// printFooterReport writes one line per footer outcome.
+func printFooterReport(w io.Writer, rep footerReport) {
+	for _, s := range rep.Pulled {
+		fmt.Fprintf(w, "footer: pulled %s\n", s)
+	}
+	for _, s := range rep.Pushed {
+		fmt.Fprintf(w, "footer: pushed %s\n", s)
+	}
+	for _, s := range rep.Conflicts {
+		fmt.Fprintf(w, "footer conflict: %s\n", s)
+	}
+	for _, s := range rep.Aborted {
+		fmt.Fprintf(w, "footer not pushed: %s\n", s)
+	}
+	for _, s := range rep.Notes {
+		fmt.Fprintf(w, "footer: %s\n", s)
+	}
+	for _, s := range rep.Ready {
+		fmt.Fprintf(w, "ready to close: %s\n", s)
+	}
+}

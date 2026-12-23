@@ -2,9 +2,9 @@ package main
 
 import (
 	"fmt"
-	"path"
-	"path/filepath"
-	"strings"
+	"io"
+
+	"os"
 
 	"github.com/pterm/pterm"
 )
@@ -38,7 +38,11 @@ func validateCurrent() error {
 	if err != nil {
 		return fmt.Errorf("validate: %w", err)
 	}
-	planPath := path.Join(wt.Path, planFileName)
+	if wt.Unmigrated {
+		pterm.Error.Printfln("%s: %v", wt, errUnmigrated)
+		return errPrinted
+	}
+	planPath := planPathFor(wt.Path)
 	if _, err := readPlan(planPath); err != nil {
 		pterm.Error.Printfln("%v", err)
 		return errPrinted
@@ -47,13 +51,19 @@ func validateCurrent() error {
 	return nil
 }
 
-// validateAll walks every plan.toml under ~/w and prints parse errors.
+// validateAll walks every plan under ~/w, prints parse errors, and
+// reports dirs that still have only a legacy plan.toml.
 func validateAll() error {
 	broken, err := findBrokenPlans()
 	if err != nil {
 		return fmt.Errorf("validate: %w", err)
 	}
-	if len(broken) == 0 {
+	wts, err := listWorktrees()
+	if err != nil {
+		return fmt.Errorf("validate: %w", err)
+	}
+	unmigrated := reportUnmigrated(os.Stderr, wts)
+	if len(broken) == 0 && unmigrated == 0 {
 		pterm.Info.Println("all plans parse ok")
 		return nil
 	}
@@ -63,33 +73,32 @@ func validateAll() error {
 	return errPrinted
 }
 
-// findBrokenPlans scans all plan.toml files (worktrees + tasks) and returns
-// those that fail to parse. Missing files are not broken.
+// reportUnmigrated prints one line per dir in wts that still has only a
+// legacy plan.toml, and returns how many there were.
+func reportUnmigrated(w io.Writer, wts []worktree) int {
+	n := 0
+	for _, wt := range wts {
+		if wt.Unmigrated {
+			fmt.Fprintf(w, "%s: %v\n", wt, errUnmigrated)
+			n++
+		}
+	}
+	return n
+}
+
+// findBrokenPlans scans every worktree and stub plan and returns those
+// that fail to parse. Missing files are not broken.
 func findBrokenPlans() ([]brokenPlan, error) {
 	var out []brokenPlan
 
-	// Worktree plans: ~/w/<repo>/<branch>/plan.toml (skip anything under task root)
-	wtMatches, err := filepath.Glob(path.Join(defaultWorkDir, "*", "*", planFileName))
+	// One per ~/w/<repo>/<branch> or ~/w/<repo>/<num>.
+	wtMatches, err := planGlob()
 	if err != nil {
 		return nil, fmt.Errorf("glob worktree plans: %w", err)
 	}
 	for _, m := range wtMatches {
-		if strings.HasPrefix(m, defaultTaskDir+"/") {
-			continue
-		}
 		if _, err := readPlan(m); err != nil {
-			out = append(out, brokenPlan{path: m, err: err})
-		}
-	}
-
-	// Task plans: ~/w/t/<status>/*.toml
-	tMatches, err := filepath.Glob(path.Join(defaultTaskDir, "*", "*.toml"))
-	if err != nil {
-		return nil, fmt.Errorf("glob task plans: %w", err)
-	}
-	for _, m := range tMatches {
-		if _, err := readPlan(m); err != nil {
-			out = append(out, brokenPlan{path: m, err: err})
+			out = append(out, brokenPlan{path: failedPlanFile(err, m), err: err})
 		}
 	}
 

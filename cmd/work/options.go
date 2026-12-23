@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"path/filepath"
 
 	"github.com/pterm/pterm"
 )
@@ -12,6 +13,15 @@ import (
 // errPrinted signals to main that a subcommand already reported the failure,
 // so main should exit non-zero without re-printing. Its Error() must be empty.
 var errPrinted = errors.New("")
+
+// exitError tells main to exit with code without printing anything.
+// It carries a child process's exit code through to the shell.
+type exitError struct{ code int }
+
+func (e exitError) Error() string { return "" }
+
+// exitWith returns an error that makes main exit with code.
+func exitWith(code int) error { return exitError{code: code} }
 
 // log is the structured debug logger. Default level is Info (debug filtered out);
 // main flips it to Debug when -v is set. All user-facing output stays on the
@@ -24,25 +34,21 @@ var (
 	quietMode       bool   // set from -q/--quiet; suppresses INFO and SUCCESS output
 	verboseMode     bool   // set from -v/--verbose; unlocks noisier reporting (e.g. sprint's ignored-column breakdown)
 	sprintFilterURL string // set from -s/--sprint; only items linked to this project URL survive the picker filter
-	// defaultWorkDir / defaultTaskDir are populated once at startup by
-	// applyPathConfig (called from setupDirs). Values here are the fallback
-	// when config.toml doesn't set path.worktrees / path.tasks.
+	// defaultWorkDir is populated once at startup by applyPathConfig
+	// (called from setupDirs). The value here is the fallback when
+	// config.toml doesn't set path.worktrees.
 	defaultWorkDir = path.Join(os.Getenv("HOME"), "w")
-	defaultTaskDir = path.Join(defaultWorkDir, "t")
 )
 
-// applyPathConfig overrides defaultWorkDir/defaultTaskDir from the loaded
-// config. Called from setupDirs so all path-consuming code sees the
-// user's choices without needing to plumb config through.
+// applyPathConfig overrides defaultWorkDir from the loaded config. Called
+// from setupDirs so all path-consuming code sees the user's choice without
+// needing to plumb config through. It is cleaned so a trailing or doubled
+// slash cannot defeat the prefix checks in listWorktrees and relToWork.
 func applyPathConfig(c config) {
 	if c.Path.Worktrees != "" {
 		defaultWorkDir = c.Path.Worktrees
 	}
-	if c.Path.Tasks != "" {
-		defaultTaskDir = c.Path.Tasks
-	} else {
-		defaultTaskDir = path.Join(defaultWorkDir, "t")
-	}
+	defaultWorkDir = filepath.Clean(defaultWorkDir)
 }
 
 // setSprintFilter loads the configured sprint project URL and stores it
@@ -72,10 +78,8 @@ func setQuietMode() {
 func hasSprintLink(it inventoryItem) bool {
 	var issues []Issue
 	switch {
-	case it.Task != nil:
-		issues = it.Task.Issues
 	case it.Worktree != nil:
-		p, err := readPlan(path.Join(it.Worktree.Path, planFileName))
+		p, err := readPlan(planPathFor(it.Worktree.Path))
 		if err != nil {
 			return false
 		}

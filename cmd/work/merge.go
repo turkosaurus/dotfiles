@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"path"
 	"sort"
 	"time"
 
@@ -23,12 +22,12 @@ import (
 //     on URL. [slack] singleton: primary wins; adopted from src only when
 //     primary's slack URL is empty.
 //
-//  3. Cleanup: task files move to ~/w/t/closed/. Worktrees go through
+//  3. Cleanup: the other worktrees go through
 //     `git worktree remove`; git refuses dirty trees, in which case we
 //     print a warning and leave the worktree on disk for the user to
 //     resolve (the primary is already written, so no data is lost).
 func runMerge(_ *mergeCmd) error {
-	items, err := loadInventory(true, true)
+	items, err := loadInventory(true, false)
 	if err != nil {
 		return fmt.Errorf("merge: %w", err)
 	}
@@ -82,8 +81,16 @@ func runMerge(_ *mergeCmd) error {
 		return fmt.Errorf("merge: cancelled")
 	}
 
+	// Issue checklists belong in their stubs, never in the merged plan.
+	if err := homeChecklists(&primaryPlan); err != nil {
+		return fmt.Errorf("merge: %w", err)
+	}
 	for _, o := range others {
-		mergePlanFields(&primaryPlan, cache[o.key()])
+		src := cache[o.key()]
+		if err := homeChecklists(&src); err != nil {
+			return fmt.Errorf("merge: %w", err)
+		}
+		mergePlanFields(&primaryPlan, src)
 	}
 	if err := writePlan(primaryPlan); err != nil {
 		return fmt.Errorf("merge: write primary %s: %w", primaryPlan.Path, err)
@@ -166,13 +173,10 @@ func loadPlansForPicks(picks []inventoryItem) (map[string]plan, error) {
 	return out, nil
 }
 
-// itemPlanPath returns the on-disk plan.toml path for either item kind.
+// itemPlanPath returns the on-disk plan path for either item kind.
 func itemPlanPath(it inventoryItem) string {
-	if it.Task != nil {
-		return it.Task.Path
-	}
 	if it.Worktree != nil {
-		return path.Join(it.Worktree.Path, planFileName)
+		return planPathFor(it.Worktree.Path)
 	}
 	return ""
 }
@@ -184,7 +188,7 @@ func itemKindLabel(it inventoryItem, cache map[string]plan) string {
 		}
 		return "branch"
 	}
-	return "task"
+	return ""
 }
 
 // mergePlanFields unions dst.Tasks / dst.Issues with src's; fills in PR/Slack
@@ -239,21 +243,18 @@ func mergePlanFields(dst *plan, src plan) {
 	}
 }
 
-// closeMergedItem retires a non-primary item after its fields are merged.
-// Tasks go to ~/w/t/closed/. Worktrees get `git worktree remove` (which
+// closeMergedItem retires a non-primary item after its fields are merged:
+// its .work/ is copied to ~/w/.trash, then `git worktree remove` (which
 // refuses dirty trees; the picker showed the user what's included, so no
-// second confirm).
+// second confirm). Its tasks already went to the primary, so there is no
+// stub merge.
 func closeMergedItem(it inventoryItem) error {
-	if it.Task != nil {
-		if _, err := moveTask(*it.Task, statusClosed); err != nil {
-			return fmt.Errorf("close task: %w", err)
-		}
-		return nil
-	}
 	if it.Worktree != nil {
-		if err := removeWorktree(*it.Worktree); err != nil {
-			return fmt.Errorf("remove worktree: %w", err)
+		_, trash, err := removeWithBackup(*it.Worktree, false)
+		if err != nil {
+			return err
 		}
+		reportPreserved("", trash)
 		return nil
 	}
 	return fmt.Errorf("empty inventory item")

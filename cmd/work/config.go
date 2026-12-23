@@ -35,6 +35,8 @@ worktrees = "~/w"
 tasks = "~/w/t"
 # Where your clones live (informational, for now). Default: ~/p.
 repos = "~/p"
+# Prefix for branches made from a stub's slug, e.g. "jay-"; empty for none.
+branch_prefix = ""
 
 [sprint]
 # GitHub project board to pull tasks from on every 'work sync'.
@@ -132,13 +134,16 @@ type pathConfig struct {
 	// Worktrees is where `work new .` moves branches into.
 	// Default: ~/w.
 	Worktrees string `toml:"worktrees"`
-	// Tasks is where per-status task files live. Default:
-	// <worktrees>/t.
+	// Tasks was where per-status task files lived. Ignored; kept so old
+	// configs still load.
 	Tasks string `toml:"tasks"`
 	// Repos is where the user's clones live. Purely informational
 	// today — reserved for future use (e.g. auto-discovery of repos
 	// to `work new .` from). Default: ~/p.
 	Repos string `toml:"repos"`
+	// BranchPrefix is prepended to a stub's slug to name the branch
+	// `work .` creates from it, e.g. "jay-". Empty for none.
+	BranchPrefix string `toml:"branch_prefix"`
 }
 
 // legacySourceConfig matches the pre-rename `[source]` section. See
@@ -219,7 +224,6 @@ func loadConfig() (config, error) {
 	}
 	c.Path.Source = expandTilde(c.Path.Source)
 	c.Path.Worktrees = expandTilde(c.Path.Worktrees)
-	c.Path.Tasks = expandTilde(c.Path.Tasks)
 	c.Path.Repos = expandTilde(c.Path.Repos)
 	return c, nil
 }

@@ -243,31 +243,32 @@ func planSprint(r sprintFetchResult, dryRun bool) (sprintOutput, []sprintAction,
 			continue
 		}
 
-		// Never create a fresh task for an already-closed issue — pointless
+		// Never create a fresh stub for an already-closed issue — pointless
 		// noise. (Existing tracked plans still get updated to closed above.)
 		if it.Closed {
 			skipped++
 			continue
 		}
+		// Stubs live at ~/w/<repo>/<issue num>; a PR or draft item has no
+		// stub to create.
+		if _, _, err := issueRef(it.Content.URL); err != nil {
+			out.warn("skip %s: not an issue, no stub to create", it.Content.URL)
+			skipped++
+			continue
+		}
 		createNote := fmt.Sprintf("new → %s", target)
 		out.info("%s %s (%s)", createVerb, title, createNote)
-		urlCopy, titleCopy, tgt, projURL, itStatus, sprintEnd := it.Content.URL, title, target, c.Sprint.ProjectURL, it.Status, it.SprintEnd
+		iss := Issue{
+			URL:     it.Content.URL,
+			Title:   title,
+			Project: IssueProject{URL: c.Sprint.ProjectURL, Status: it.Status},
+		}
+		tgt, sprintEnd := target, it.SprintEnd
 		actions = append(actions, sprintAction{
-			label: titleCopy,
+			label: title,
 			do: func() error {
-				np, err := newTask(titleCopy, tgt, sprintEnd)
-				if err != nil {
-					return err
-				}
-				np.Issues = append(np.Issues, Issue{
-					URL:   urlCopy,
-					Title: titleCopy,
-					Project: IssueProject{
-						URL:    projURL,
-						Status: itStatus,
-					},
-				})
-				return writePlan(np)
+				_, err := newStub(iss, tgt, sprintEnd)
+				return err
 			},
 		})
 		created++
@@ -497,25 +498,10 @@ func dueNote(t time.Time) string {
 	return t.Format("2006-01-02")
 }
 
-// updatePlanStatus rewrites p's status. For task plans the underlying file is
-// moved into the correct ~/w/t/<status>/ directory; for worktree plans the
-// file stays put and just gets rewritten.
+// updatePlanStatus rewrites p's status in place.
 func updatePlanStatus(p *plan, target statusKind) error {
-	if isTaskPath(p.Path) {
-		np, err := moveTask(*p, target)
-		if err != nil {
-			return err
-		}
-		*p = np
-		return nil
-	}
 	p.Status = target
 	return writePlan(*p)
-}
-
-// isTaskPath reports whether path lives under the task root (~/w/t/…).
-func isTaskPath(p string) bool {
-	return strings.HasPrefix(p, defaultTaskDir+"/")
 }
 
 // projectItem mirrors the subset of `gh project item-list --format json` we
@@ -705,46 +691,66 @@ func fetchSprintItems(owner string, num int, assignees []string, onFirstReply fu
 }
 
 // trackedPlans walks every plan under ~/w and returns a URL → *plan map,
-// covering worktree plans and task plans alike. When the same URL appears in
-// more than one plan, the last one wins — not ideal but sprint-sync is a
-// best-effort reconciliation and duplicates are the user's problem to resolve
-// (via `work merge`, `work rm`, or `work convert`).
+// covering issue stubs and worktree plans. A stub beats any other plan
+// tracking the same URL: it is the issue's home, and a worktree started
+// from it shares its issue by design. Otherwise the last one scanned wins
+// — sprint-sync is a best-effort reconciliation and those duplicates are
+// the user's problem to resolve (via `work merge` or `work rm`).
 func trackedPlans() (map[string]*plan, error) {
 	set := map[string]*plan{}
-	scan := func(pattern string) error {
-		matches, err := filepath.Glob(pattern)
-		if err != nil {
-			return err
-		}
+	rank := map[string]int{}
+	scan := func(matches []string) error {
 		for _, m := range matches {
 			p, err := readPlan(m)
 			if err != nil {
 				continue
 			}
 			pc := p // copy so pointer is stable per match
+			r := planRank(m)
 			for _, iss := range p.Issues {
 				if iss.URL == "" {
 					continue
 				}
+				prev, dup := set[iss.URL]
+				if dup && r < rank[iss.URL] {
+					continue
+				}
 				// Two closed plans sharing an issue is settled history;
-				// only warn when at least one is still live.
-				if prev, dup := set[iss.URL]; dup && prev.Path != pc.Path &&
+				// only warn when at least one is still live. A stub
+				// shared with anything is expected.
+				if dup && prev.Path != pc.Path && r == rankPlan && rank[iss.URL] == rankPlan &&
 					(prev.Status != statusClosed || pc.Status != statusClosed) {
 					pterm.Warning.Printfln("issue %s linked in two plans: %s and %s (fold with `work merge`)",
 						iss.URL, relPath(prev.Path), relPath(pc.Path))
 				}
 				set[iss.URL] = &pc
+				rank[iss.URL] = r
 			}
 		}
 		return nil
 	}
-	if err := scan(filepath.Join(defaultWorkDir, "*", "*", planFileName)); err != nil {
+	wtPlans, err := planGlob()
+	if err != nil {
 		return nil, err
 	}
-	if err := scan(filepath.Join(defaultTaskDir, "*", "*.toml")); err != nil {
+	if err := scan(wtPlans); err != nil {
 		return nil, err
 	}
 	return set, nil
+}
+
+// Plan ranks for trackedPlans: higher wins when plans share an issue.
+const (
+	rankPlan = iota // worktree plan
+	rankStub
+)
+
+// planRank classifies a plan file for trackedPlans.
+func planRank(planPath string) int {
+	if isMetaPath(planPath) && isStub(filepath.Dir(filepath.Dir(planPath))) {
+		return rankStub
+	}
+	return rankPlan
 }
 
 // buildStatusLookup inverts config.sprint.status_fields (local → [remote])
