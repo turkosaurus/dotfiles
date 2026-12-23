@@ -69,8 +69,9 @@ func runRun(c *runCmd) error {
 		pterm.Warning.Printfln(".work is not gitignored in %s", root)
 	}
 	// Read once: these bytes are checked, shown, and run, so a
-	// rewrite of the file after consent changes nothing.
-	src, err := os.ReadFile(script)
+	// rewrite of the file after consent changes nothing. readJob never
+	// follows a symlink, so only a file kept in .work is shown.
+	src, err := readJob(cwd, c.Job)
 	if err != nil {
 		return fmt.Errorf("run: reading %s: %w", script, err)
 	}

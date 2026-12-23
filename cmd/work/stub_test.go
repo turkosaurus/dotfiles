@@ -148,6 +148,7 @@ func TestListWorktreesStubs(t *testing.T) {
 
 func TestSyncAllLeavesStubs(t *testing.T) {
 	tempWorkDir(t)
+	noGitHub(t, nil)
 	p, err := newStub(Issue{URL: "https://github.com/o/lab/issues/7"}, statusOpen, time.Time{})
 	if err != nil {
 		t.Fatal(err)

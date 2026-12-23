@@ -97,6 +97,7 @@ var (
 	prQuery         = query("pr-threads.graphql")
 	prByBranchQuery = query("pr-by-branch.graphql")
 	sprintQuery     = query("sprint.graphql")
+	openPRsQuery    = query("open-prs.graphql")
 )
 
 func query(name string) string {

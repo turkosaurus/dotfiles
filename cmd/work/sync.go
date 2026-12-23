@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"slices"
@@ -209,11 +210,8 @@ func fetchOne(dryRun bool, pushes *[]pendingPush) error {
 	// Skipped in dry-run so `-d` is genuinely read-only. Done before
 	// planSprint so trackedPlans sees a consistent view.
 	if res.autoClose && !dryRun {
-		if !autoCloseAllowed() {
-			warnAutoCloseSkipped(1)
-		} else if err := closeMergedWorktree(wt, res.closeReason); err != nil {
-			pterm.Warning.Printfln("auto-close %s: %v", wt, err)
-		}
+		autoCloseWorktrees(os.Stdout, []autoCloseCandidate{{wt, res.closeReason}},
+			autoCloseAllowed, closeMergedWorktree)
 	}
 
 	sprintOut, sprintActions, serr := planSprint(sprintRes, dryRun)
@@ -516,22 +514,13 @@ func fetchAll(dryRun bool, pushes *[]pendingPush) error {
 	// Sequential auto-close pass: git worktree operations don't parallel
 	// well and the tool's cwd may live in one of the removed dirs.
 	if !dryRun {
-		skipped := 0
+		var cands []autoCloseCandidate
 		for _, r := range results {
-			if !r.autoClose {
-				continue
-			}
-			if !autoCloseAllowed() {
-				skipped++
-				continue
-			}
-			if err := closeMergedWorktree(r.wt, r.closeReason); err != nil {
-				pterm.Warning.Printfln("auto-close %s: %v", r.wt, err)
+			if r.autoClose {
+				cands = append(cands, autoCloseCandidate{r.wt, r.closeReason})
 			}
 		}
-		if skipped > 0 {
-			warnAutoCloseSkipped(skipped)
-		}
+		autoCloseWorktrees(os.Stdout, cands, autoCloseAllowed, closeMergedWorktree)
 	}
 	sprintOut.flushLines()
 	if serr != nil {
@@ -567,6 +556,7 @@ func fetchAll(dryRun bool, pushes *[]pendingPush) error {
 		}
 	}
 	warnIfBroken()
+	reportUntrackedPRs(os.Stdout)
 	switch {
 	case failed > 0 && sprintFailed > 0:
 		return fmt.Errorf("%d worktree(s) + %d sprint apply(s) failed", failed, sprintFailed)
@@ -863,9 +853,28 @@ func hasIssueURL(issues []Issue, url string) bool {
 // It is a var so tests can stand in for the terminal check.
 var autoCloseAllowed = stdinIsTerminal
 
-// warnAutoCloseSkipped reports worktrees left in place because no
-// terminal was attached.
-func warnAutoCloseSkipped(n int) {
-	pterm.Warning.Printfln(
-		"non-tty prohibited from removing worktrees (%d merged left in place)", n)
+// autoCloseCandidate is a worktree whose PR merged or closed.
+type autoCloseCandidate struct {
+	wt     worktree
+	reason string
+}
+
+// autoCloseWorktrees removes each candidate with remove when allowed
+// reports a terminal. Otherwise it removes none and warns once with the
+// count left in place.
+func autoCloseWorktrees(w io.Writer, cands []autoCloseCandidate, allowed func() bool,
+	remove func(worktree, string) error) {
+	if len(cands) == 0 {
+		return
+	}
+	warn := pterm.Warning.WithWriter(w)
+	if !allowed() {
+		warn.Printfln("non-tty prohibited from removing worktrees (%d merged left in place)", len(cands))
+		return
+	}
+	for _, c := range cands {
+		if err := remove(c.wt, c.reason); err != nil {
+			warn.Printfln("auto-close %s: %v", c.wt, err)
+		}
+	}
 }

@@ -80,6 +80,10 @@ Review comment status: `open` (synced, no plan yet), `pending` (plan and reply d
 
 `work sync -ay` fetches everything from GitHub: PRs, issues, review comments, sprint stubs, and ticks made on GitHub. It never writes to GitHub. When local checklist changes are waiting it prints a warning such as `--yes cannot approve github updates (2 pending)`; tell the user to run `work sync` on their terminal, which shows the diff and asks before writing. Never try to answer that prompt. Worktrees whose PR merged are removed only when the user syncs on a terminal; from your shell they are left in place with a `non-tty prohibited from removing worktrees` warning, which is expected.
 
+GitHub's footer is the record. When a footer was changed on GitHub and the local checklist was not, sync imports GitHub's list (items, confirmations, and job names); a plan with no checklist that was never synced takes the footer GitHub has. A change on both sides is a conflict, reported with the diff, and nothing is written for that URL. When an item names a job whose `.work/<job>.sh` is missing, sync recreates it from the footer's code block and prints `restored .work/<job>.sh ... review with work run -n <job>`; read it with `work run -n <job>` before handing it off.
+
+`work sync -a` ends by listing your open PRs that no plan holds, as `work new <pr-url>` lines. It never creates them; mention them to the user rather than running them.
+
 ## Jobs
 
 Anything that changes state outside the repo (deploys, migrations, bulk API calls, posting replies) is a job you write and the user runs. You never run it.
@@ -94,7 +98,9 @@ The `Run? [y/N]` prompt is the consent. Do not add `LIVE`, `DRY_RUN`, or `--yes`
 
 ## Never
 
+`work agents --permissions` runs work outside the sandbox and denies direct edits to `.work/*.toml`, so plan files change only through work.
+
 - Run `work run <job>` without `-n`, or answer any `work` prompt.
-- Fake a terminal (`script`, `expect`, `unbuffer`, typing into another pane) to get past a prompt.
+- Fake a terminal (`script`, `expect`, `unbuffer`, or typing into another pane or agent with `tmux send-keys` or `herdr`) to get past a prompt.
 - Edit `.work/*.toml` except through `work meta put`, or edit the footer block in a GitHub body.
 - Create issues, PRs, or stubs unless the user asked; suggest the command instead.

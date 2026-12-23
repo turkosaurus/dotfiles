@@ -223,3 +223,22 @@ func TestStatusEscapesPlanText(t *testing.T) {
 		}
 	}
 }
+
+func TestRunRefusesSymlinkedJob(t *testing.T) {
+	cwd := t.TempDir()
+	work := filepath.Join(cwd, workDirName)
+	if err := os.Mkdir(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "secret.sh")
+	if err := os.WriteFile(outside, []byte(shebang+"echo secret\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(work, "j.sh")); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(cwd)
+	if err := runRun(&runCmd{Job: "j", DryRun: true}); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Errorf("runRun = %v, want symlink refusal", err)
+	}
+}

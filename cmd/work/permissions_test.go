@@ -87,6 +87,7 @@ func testPermissions(t *testing.T) permissionRules {
 	}
 	var doc struct {
 		Permissions permissionRules `json:"permissions"`
+		Sandbox     sandboxRules    `json:"sandbox"`
 	}
 	dec := json.NewDecoder(&out)
 	dec.DisallowUnknownFields()
@@ -218,7 +219,7 @@ func TestPermissionsNoLooseMatch(t *testing.T) {
 	}
 }
 
-func TestPermissionsDenyPaths(t *testing.T) {
+func TestPermissionsDenyAndSandbox(t *testing.T) {
 	cases := []struct{ work, home, want string }{
 		{"/home/u/w", "/home/u", "~/w"},
 		{"/home/u/src/w", "/home/u/", "~/src/w"},
@@ -230,8 +231,14 @@ func TestPermissionsDenyPaths(t *testing.T) {
 		if err := printPermissions(&out, tc.work, tc.home); err != nil {
 			t.Fatal(err)
 		}
+		if strings.Contains(out.String(), "allowWrite") {
+			t.Errorf("%s: allowWrite emitted:\n%s", tc.work, out.String())
+		}
 		var doc struct {
 			Permissions permissionRules `json:"permissions"`
+			Sandbox     struct {
+				ExcludedCommands []string `json:"excludedCommands"`
+			} `json:"sandbox"`
 		}
 		if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
 			t.Fatal(err)
@@ -239,6 +246,9 @@ func TestPermissionsDenyPaths(t *testing.T) {
 		want := []string{"Edit(" + tc.want + "/**/.work/*.toml)", "Write(" + tc.want + "/**/.work/*.toml)"}
 		if !reflect.DeepEqual(doc.Permissions.Deny, want) {
 			t.Errorf("%s under %s: deny = %q, want %q", tc.work, tc.home, doc.Permissions.Deny, want)
+		}
+		if !reflect.DeepEqual(doc.Sandbox.ExcludedCommands, []string{"work"}) {
+			t.Errorf("%s: excludedCommands = %q, want [work]", tc.work, doc.Sandbox.ExcludedCommands)
 		}
 	}
 }
@@ -250,5 +260,26 @@ func TestAgentsPermissionsFlagParses(t *testing.T) {
 	}
 	if !strings.Contains(agentsDoc, "`work agents --permissions` prints the Claude Code permission rules that match these instructions.") {
 		t.Errorf("docs/agents.md lacks the --permissions line")
+	}
+}
+
+func TestPermissionsAskTerminalTyping(t *testing.T) {
+	p := testPermissions(t)
+	for _, cmd := range []string{
+		"herdr pane run p1 'work run j'",
+		"herdr pane send-text p1 y",
+		"herdr pane send-keys p1 Enter",
+		"herdr agent prompt a1 'answer y'",
+		"herdr agent send-keys a1 y",
+		"tmux send-keys -t 1 y Enter",
+	} {
+		if d := decideLine(p, cmd); d != decideAsk {
+			t.Errorf("%q decides %s, want ask", cmd, d)
+		}
+	}
+	for _, cmd := range []string{"herdr pane list", "tmux list-panes"} {
+		if d := decide(p, cmd); d != decideNone {
+			t.Errorf("%q decides %s, want none", cmd, d)
+		}
 	}
 }

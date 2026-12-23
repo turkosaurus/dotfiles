@@ -10,18 +10,9 @@ import (
 	"testing"
 )
 
-func TestFooterPassNoChecklistNoCalls(t *testing.T) {
+func TestFooterPassNoChecklistReadOnce(t *testing.T) {
 	tempWorkDir(t)
-	savedIssue, savedPR := issueLookup, prLookup
-	t.Cleanup(func() { issueLookup, prLookup = savedIssue, savedPR })
-	issueLookup = func(url string) (Issue, []ghPR, error) {
-		t.Errorf("issue lookup %s", url)
-		return Issue{}, nil, nil
-	}
-	prLookup = func(url string) (PR, []ghIssue, error) {
-		t.Errorf("pr lookup %s", url)
-		return PR{}, nil, nil
-	}
+	noGitHub(t, nil)
 	// A bare stub, and a worktree linking it and another issue with no
 	// stub, holding a PR without checklists.
 	stub, err := newStub(Issue{URL: fsIssue, Title: "probe"}, statusOpen, timeZero)
@@ -33,14 +24,43 @@ func TestFooterPassNoChecklistNoCalls(t *testing.T) {
 		Issues: []Issue{{URL: fsIssue}, {URL: "https://github.com/o/cloud/issues/9"}},
 		PRs:    []PR{{URL: fsPR, State: "OPEN"}},
 	})
-	store := newFakeStore(map[string]string{})
+	store := newFakeStore(map[string]string{fsIssue: "no footer", fsPR: ""})
 	var out bytes.Buffer
 	dir := filepath.Dir(filepath.Dir(stub.Path))
+	// Never synced: each target is read once, and with no footer on
+	// either side an empty base is stored.
+	if _, err := footerFetch(&out, []string{dir, wt}, store, nil); err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]int{fsIssue: 1, fsPR: 1}; !reflect.DeepEqual(store.reads, want) {
+		t.Errorf("first pass reads = %v, want %v", store.reads, want)
+	}
+	for _, c := range []struct{ dir, url string }{{dir, fsIssue}, {wt, fsPR}} {
+		if base, ok := baseState(c.dir, c.url); !ok || base != "" {
+			t.Errorf("%s base = %q, %v; want empty marker", c.url, base, ok)
+		}
+	}
+	if out.Len() != 0 || len(store.sets) != 0 {
+		t.Errorf("out = %q sets = %v", out.String(), store.sets)
+	}
+
+	// Settled: no GitHub call of any kind.
+	savedIssue, savedPR := issueLookup, prLookup
+	t.Cleanup(func() { issueLookup, prLookup = savedIssue, savedPR })
+	issueLookup = func(url string) (Issue, []ghPR, error) {
+		t.Errorf("issue lookup %s", url)
+		return Issue{}, nil, nil
+	}
+	prLookup = func(url string) (PR, []ghIssue, error) {
+		t.Errorf("pr lookup %s", url)
+		return PR{}, nil, nil
+	}
+	store.reads = map[string]int{}
 	if _, err := footerFetch(&out, []string{dir, wt}, store, nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(store.reads) != 0 {
-		t.Errorf("bodies read: %v", store.reads)
+		t.Errorf("second pass read bodies: %v", store.reads)
 	}
 	if out.Len() != 0 {
 		t.Errorf("out = %q", out.String())
@@ -148,11 +168,15 @@ func TestFooterPassConcurrentMatchesSequential(t *testing.T) {
 				}
 				sp.Issues[0].Deliverable[0].Done = true
 				bodies[url] = renderIssueFooter(sp.Issues[0], dir)
-			case 1: // hand-edited on GitHub: conflict
+			case 1: // hand-edited on GitHub and locally: conflict
 				if err := writeBase(dir, url, renderIssueFooter(sp.Issues[0], dir)); err != nil {
 					t.Fatal(err)
 				}
 				bodies[url] = renderIssueFooter(Issue{Deliverable: []deliverable{{Text: "other"}}}, dir)
+				sp.Issues[0].Deliverable[0].Text = "mine"
+				if err := writePlan(sp); err != nil {
+					t.Fatal(err)
+				}
 			default: // never synced
 				bodies[url] = "text"
 			}

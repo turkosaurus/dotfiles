@@ -39,10 +39,20 @@ func TestMergeChecks(t *testing.T) {
 		{"both ticked same item", base, footerOf(t, true, false), footerOf(t, true, false), false, nil, false, true, false},
 		{"both changed, different items", base, footerOf(t, true, false), footerOf(t, false, true), true, []string{keyB}, false, true, true},
 		{"opposite values without a base", "", footerOf(t, false, false), footerOf(t, true, false), false, nil, true, false, false},
-		{"remote added an item", base, base, footerOf(t, false, false, "c"), false, nil, true, false, false},
+		{"remote added an item", base, base, footerOf(t, false, false, "c"), false, nil, false, false, false},
 		{"local added an item", base, footerOf(t, false, false, "c"), base, true, nil, false, false, false},
-		{"remote reworded an item", base, base, renderIssueFooter(Issue{Deliverable: []deliverable{{Text: "a2"}, {Text: "b"}}}, t.TempDir()), false, nil, true, false, false},
+		{"remote reworded an item", base, base, renderIssueFooter(Issue{Deliverable: []deliverable{{Text: "a2"}, {Text: "b"}}}, t.TempDir()), false, nil, false, false, false},
+		{"remote added, local ticked", base, footerOf(t, true, false), footerOf(t, false, true, "c"), true, []string{keyB}, false, true, true},
+		{"both added items", base, footerOf(t, false, false, "c"), footerOf(t, false, false, "d"), false, nil, true, false, false},
+		{"no base, nothing local", "", "", footerOf(t, true, false), false, nil, false, true, false},
+		{"remote footer removed", base, base, "", false, nil, true, false, false},
+		{"local confirmation changed", confirmed(t, "", false), confirmed(t, "seen", false), confirmed(t, "", false), true, nil, false, false, false},
+		{"remote confirmation changed", confirmed(t, "", false), confirmed(t, "", false), confirmed(t, "seen", false), false, nil, false, false, false},
 		{"in sync", base, base, base, false, nil, false, false, false},
+	}
+	imports := map[string]bool{
+		"remote added an item": true, "remote reworded an item": true, "remote added, local ticked": true,
+		"no base, nothing local": true, "remote confirmation changed": true,
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -52,6 +62,9 @@ func TestMergeChecks(t *testing.T) {
 			}
 			if tc.conflict {
 				return
+			}
+			if r.Import != imports[tc.name] {
+				t.Errorf("import = %v, want %v", r.Import, imports[tc.name])
 			}
 			if r.PushFooter != tc.push {
 				t.Errorf("push = %v, want %v", r.PushFooter, tc.push)
@@ -66,9 +79,15 @@ func TestMergeChecks(t *testing.T) {
 	}
 }
 
+// confirmed renders a PR whose one change item has confirmation c.
+func confirmed(t *testing.T, c string, done bool) string {
+	t.Helper()
+	return renderPRFooter(PR{Change: []item{{Action: "a", Confirmation: c, Done: done}}}, nil, t.TempDir())
+}
+
 func TestMergeConflictNamesItems(t *testing.T) {
 	base := footerOf(t, false, false)
-	r := mergeChecks(base, base, footerOf(t, false, false, "added on github"))
+	r := mergeChecks(base, footerOf(t, false, false, "added here"), footerOf(t, false, false, "added on github"))
 	if !strings.Contains(r.Conflict, "added on github") {
 		t.Errorf("conflict %q does not name the item", r.Conflict)
 	}
@@ -165,9 +184,10 @@ const (
 // PRs and fail the test on any PR lookup not listed in prs.
 func noGitHub(t *testing.T, prs map[string]PR) {
 	t.Helper()
-	savedIssue, savedPR := issueLookup, prLookup
-	t.Cleanup(func() { issueLookup, prLookup = savedIssue, savedPR })
+	savedIssue, savedPR, savedOpen := issueLookup, prLookup, openPRsLookup
+	t.Cleanup(func() { issueLookup, prLookup, openPRsLookup = savedIssue, savedPR, savedOpen })
 	issueLookup = func(url string) (Issue, []ghPR, error) { return Issue{URL: url}, nil, nil }
+	openPRsLookup = func() ([]ghPR, error) { return nil, nil }
 	prLookup = func(url string) (PR, []ghIssue, error) {
 		p, ok := prs[url]
 		if !ok {
@@ -287,6 +307,7 @@ func TestSyncFootersConflict(t *testing.T) {
 	remote := renderIssueFooter(Issue{Deliverable: []deliverable{{Text: "a"}, {Text: "added on github"}}}, dir)
 	store := newFakeStore(map[string]string{fsIssue: remote})
 	p.Issues[0].Deliverable[0].Done = true
+	p.Issues[0].Deliverable = append(p.Issues[0].Deliverable, deliverable{Text: "added here"})
 	before := p.Issues
 	rep, err := syncFooters(dir, &p, store, true, yes)
 	if err != nil {
