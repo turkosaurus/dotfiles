@@ -125,9 +125,7 @@
       "Read(**/*secret*)",
       "Read(**/id_rsa*)",
       "Read(**/*.pem)",
-      "Read(* terraform*)",
-      "Edit(~/w/**/.work/*.toml)",
-      "Write(~/w/**/.work/*.toml)"
+      "Read(* terraform*)"
     ],
     "ask": [
       "Bash(git commit:*)",
@@ -141,7 +139,6 @@
       "Bash(herdr pane send-keys *)",
       "Bash(herdr pane send-text *)",
       "Bash(script *)",
-      "Bash(tmux send-keys *)",
       "Bash(unbuffer *)",
       "Bash(work -*)",
       "Bash(work . *)",
@@ -153,7 +150,10 @@
       "Bash(work merge *)",
       "Bash(work new *)",
       "Bash(work rm *)",
-      "Bash(work set *)"
+      "Bash(work set *)",
+      "Bash(tmux *)",
+      "Bash(herdr -*)",
+      "Bash(herdr agent start *)"
     ]
   },
   "sandbox": {
@@ -168,9 +168,11 @@
         "sum.golang.org"
       ]
     },
-    "excludedCommands": [
-      "work"
-    ]
+    "filesystem": {
+      "allowWrite": [
+        "~/w/*/*/.work"
+      ]
+    }
   },
   "hooks": {
     "Notification": [
