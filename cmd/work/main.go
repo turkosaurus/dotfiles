@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"os"
+	"reflect"
 	"strings"
 
 	"github.com/alexflint/go-arg"
@@ -34,6 +35,55 @@ type args struct {
 	Run      *runCmd      `arg:"subcommand:run" help:"review and run .work/<job>.sh, logging to .work/<job>.log"`
 	Agents   *agentsCmd   `arg:"subcommand:agents" help:"print instructions for agents (read before touching plans or jobs)"`
 	Meta     *metaCmd     `arg:"subcommand:meta" help:"read or replace .work/meta.toml as JSON (agent edit surface)"`
+}
+
+// permClass is how `work agents --permissions` treats a subcommand.
+type permClass int
+
+const (
+	// permAllow: safe for agents. Read-only, writes only .work plan files
+	// through validation, or refuses without a terminal.
+	permAllow permClass = iota
+	// permAsk: acts without a terminal or opens an editor.
+	permAsk
+)
+
+// subcommandClass classifies every subcommand in args (and the ls alias)
+// for `work agents --permissions`. A subcommand missing here fails
+// TestEverySubcommandClassified.
+var subcommandClass = map[string]permClass{
+	"agents":   permAllow,
+	"list":     permAllow,
+	"ls":       permAllow,
+	"status":   permAllow,
+	"legend":   permAllow,
+	"validate": permAllow,
+	"meta":     permAllow,
+	"run":      permAllow,
+	"sync":     permAllow,
+	"pick":     permAllow,
+	"main":     permAllow,
+	"new":      permAsk,
+	"set":      permAsk,
+	"edit":     permAsk,
+	"rm":       permAsk,
+	"clean":    permAsk,
+	"merge":    permAsk,
+	"install":  permAsk,
+	"config":   permAsk,
+	"-":        permAsk, // work - (prev); covered by Bash(work -*)
+}
+
+// subcommandNames returns the subcommand names declared in args.
+func subcommandNames() []string {
+	var names []string
+	typ := reflect.TypeOf(args{})
+	for i := range typ.NumField() {
+		if name, ok := strings.CutPrefix(typ.Field(i).Tag.Get("arg"), "subcommand:"); ok {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 type configCmd struct{}

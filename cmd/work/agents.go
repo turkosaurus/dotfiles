@@ -12,7 +12,9 @@ import (
 //go:embed docs/agents.md
 var agentsDoc string
 
-type agentsCmd struct{}
+type agentsCmd struct {
+	Permissions bool `arg:"--permissions" help:"print Claude Code permission rules (JSON) matching these instructions"`
+}
 
 // printAgents writes the agent instructions to w verbatim.
 func printAgents(w io.Writer) error {
@@ -22,6 +24,13 @@ func printAgents(w io.Writer) error {
 	return nil
 }
 
-func runAgents(_ *agentsCmd) error {
+func runAgents(c *agentsCmd) error {
+	if c.Permissions {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return fmt.Errorf("agents: %w", err)
+		}
+		return printPermissions(os.Stdout, defaultWorkDir, home)
+	}
 	return printAgents(os.Stdout)
 }

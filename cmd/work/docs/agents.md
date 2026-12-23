@@ -15,6 +15,8 @@ Each has a `.work/` directory:
 
 `plan.md` next to `.work/` is a human scratchpad. `work` never touches it; neither do you unless asked.
 
+`work agents --permissions` prints the Claude Code permission rules that match these instructions.
+
 ## Checklists
 
 There is no private to-do list. The only to-dos are checklists, and each one renders as a footer on its GitHub issue or PR, so write them for the team to read.
