@@ -91,8 +91,13 @@ Anything that changes state outside the repo (deploys, migrations, bulk API call
 1. Run `work run` once in the plan's directory to create `.work/` with `lib.sh` and `template.sh`.
 2. Copy `.work/template.sh` to `.work/<job>.sh` and keep its shape: `#!/usr/bin/env bash` first, then the `source "${WORK_LIB:?...}"` line, which supplies `info`, `warn`, `err`, `debug`, and `fail`. Do not redefine them.
 3. One job does one thing and is self-contained: it does not source or run other files in `.work/`. Use `info`/`warn` for progress and `cmd || fail "why"` for failures. No `set -e`, no `set -o pipefail`. Write escapes as `$'\e'` text, never raw control bytes. No secrets in the script: read them from the environment or vault at run time, because job scripts are shown in public footers.
-4. Check it with `work run -n <job>` (syntax, shellcheck, and the exact text the user will see), then hand off: tell the user `work run <job>`.
-5. Afterwards read `.work/<job>.log`. A last line `reject: <reason>` means fix and hand off again; otherwise the log holds the output.
+4. Narrate as it happens, so the user can follow along live:
+   - Announce each step before it runs (`info "rotating the db password"`), then report how it went.
+   - Give every wait its bound up front (`info "waiting up to 15 min for superset to be stable"`) and report progress inside the loop, at least once a minute (`info "waiting for superset: 180s of 900s"`). A silent poll looks like a hang.
+   - Silence a command's own output (`>/dev/null`, `2>/dev/null`) only when it would show a secret; otherwise let its progress through.
+   - The template shows each of these.
+5. Check it with `work run -n <job>` (syntax, shellcheck, and the exact text the user will see), then hand off: tell the user `work run <job>`.
+6. Afterwards read `.work/<job>.log`. A last line `reject: <reason>` means fix and hand off again; otherwise the log holds the output.
 
 The `Run? [y/N]` prompt is the consent. Do not add `LIVE`, `DRY_RUN`, or `--yes` gates that make `y` a no-op; to preview a payload, print it with `info` and send in the same run, or write a separate preview job.
 
