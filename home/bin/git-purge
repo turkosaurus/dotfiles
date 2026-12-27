@@ -4,7 +4,6 @@ set -e
 
 usage() {
 	echo "git-purge - rewrite history, replacing a matched identity"
-	echo "               and dropping matching Co-authored-by trailers"
 	echo ""
 	echo "usage: git purge <pattern> [-n name] [-e email]"
 	echo ""
