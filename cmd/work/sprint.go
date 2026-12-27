@@ -92,12 +92,6 @@ func (out *sprintOutput) info(format string, a ...any) {
 	}
 	out.lines = append(out.lines, pterm.Info.Sprintfln(format, a...))
 }
-func (out *sprintOutput) success(format string, a ...any) {
-	if quietMode {
-		return
-	}
-	out.lines = append(out.lines, pterm.Success.Sprintfln(format, a...))
-}
 func (out *sprintOutput) warn(format string, a ...any) {
 	out.lines = append(out.lines, pterm.Warning.Sprintfln(format, a...))
 }
