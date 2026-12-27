@@ -4,6 +4,7 @@ set -e
 
 usage() {
 	echo "git-purge - rewrite history, replacing a matched identity"
+	echo "               and dropping matching Co-authored-by trailers"
 	echo ""
 	echo "usage: git purge <pattern> [-n name] [-e email]"
 	echo ""
@@ -61,6 +62,10 @@ if echo "$GIT_COMMITTER_NAME" | grep -qi "$PATTERN" || \
 	export GIT_COMMITTER_NAME="$R_NAME"
 	export GIT_COMMITTER_EMAIL="$R_EMAIL"
 fi
+' --msg-filter '
+# Drop co-author trailers that match, e.g. ones a squash merge adds
+# for commits made under the wrong identity.
+grep -vi "^co-authored-by:.*'"$PATTERN"'" || true
 ' --tag-name-filter cat -- --all
 
 echo ""
