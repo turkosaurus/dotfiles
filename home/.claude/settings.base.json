@@ -99,7 +99,8 @@
       "mcp__freshdesk__view_company",
       "Bash(herdr agent list:*)",
       "Bash(herdr agent get:*)",
-      "Bash(herdr agent read:*)"
+      "Bash(herdr agent read:*)",
+      "Bash(git commit:*)"
     ],
     "deny": [
       "Read(./.env)",
@@ -111,7 +112,6 @@
       "Read(* terraform*)"
     ],
     "ask": [
-      "Bash(git commit:*)",
       "Bash(git push:*)",
       "Bash(gh pr merge:*)",
       "Bash(rm:*)"
