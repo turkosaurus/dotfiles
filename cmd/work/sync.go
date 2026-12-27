@@ -654,7 +654,7 @@ func syncRoot(root string, dryRun bool) syncOutcome {
 	if err := writePlan(p); err != nil {
 		return syncOutcome{err: fmt.Errorf("write plan: %w", err)}
 	}
-	return syncOutcome{changed: true, note: diffPlans(before, p), autoClose: autoClose}
+	return syncOutcome{changed: true, note: diffPlans(before, p), autoClose: autoClose, closeReason: closeReason}
 }
 
 // diffPlans produces a short human-readable summary of what changed between
