@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# claude-assisted-by is a Claude Code PreToolUse hook for Bash.
+# It blocks `git commit` unless the command carries an
+# `Assisted-by: <model>` trailer naming the model making the call.
+#
+# The model is read from the session transcript at call time,
+# so it stays correct across /model switches.
+# Any lookup failure fails open: the commit proceeds untouched.
+
+input=$(cat)
+
+if ! cmd=$(jq -er '.tool_input.command' <<<"$input" 2>/dev/null); then
+    exit 0
+fi
+
+# Match `git [-C dir] [-c k=v] [--flag] commit` at a command boundary.
+# Values are only consumed after -C/-c,
+# so `git log ... commit` does not match.
+pattern='(^|[;&|(`[:space:]])git'
+pattern+='([[:space:]]+(-[Cc][[:space:]]+[^[:space:]]+|--?[[:alnum:]-]+(=[^[:space:]]+)?))*'
+pattern+='[[:space:]]+commit([[:space:]]|$)'
+if ! grep -qE -- "$pattern" <<<"$cmd"; then
+    exit 0
+fi
+
+transcript=$(jq -r '.transcript_path // empty' <<<"$input")
+if [[ ! -r $transcript ]]; then
+    exit 0
+fi
+
+model=$(tail -n 500 "$transcript" |
+    jq -r 'select(.type == "assistant") | .message.model // empty' \
+        2>/dev/null |
+    tail -n 1)
+if [[ -z $model || $model == "<synthetic>" ]]; then
+    exit 0
+fi
+
+want="Assisted-by: $model"
+if grep -qF -- "$want" <<<"$cmd"; then
+    exit 0
+fi
+
+echo "blocked: add --trailer '$want' to the git commit" >&2
+exit 2
