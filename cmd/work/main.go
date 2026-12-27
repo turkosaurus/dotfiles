@@ -14,19 +14,19 @@ type args struct {
 	Yes     bool `arg:"-y,--yes" help:"assume yes to all prompts"`
 	Sprint  bool `arg:"-s,--sprint" help:"filter picker/list to sprint items"`
 
-	List    *listCmd    `arg:"subcommand:list" help:"list worktrees and tasks (alias: ls)"`
-	Pick    *pickCmd    `arg:"subcommand:pick" help:"pick a worktree (empty → fzf; name → navigate)"`
-	Main    *mainCmd    `arg:"subcommand:main" help:"switch to the main worktree"`
-	Prev    *prevCmd    `arg:"subcommand:-" help:"previous worktree"`
-	New     *newCmd     `arg:"subcommand:new" help:"create worktree ('.') or task ('title')"`
-	Status  *statusCmd  `arg:"subcommand:status" help:"show plan.toml (no plan.toml here → work ls -wW)"`
-	Set     *setCmd     `arg:"subcommand:set" help:"multiselect + set status/due"`
-	Edit    *editCmd    `arg:"subcommand:edit" help:"edit plan.toml (-a for batch status editor)"`
-	Clean   *cleanCmd   `arg:"subcommand:clean" help:"remove worktrees with merged/closed PRs"`
-	Rm      *rmCmd      `arg:"subcommand:rm" help:"remove a worktree"`
-	Promote *promoteCmd `arg:"subcommand:promote" help:"fold tasks into new worktree from current branch"`
-	Sync    *syncCmd    `arg:"subcommand:sync" help:"sync plan with github"`
-	Install *installCmd `arg:"subcommand:install" help:"install the shim into your shellrc"`
+	List     *listCmd     `arg:"subcommand:list" help:"list worktrees and tasks (alias: ls)"`
+	Pick     *pickCmd     `arg:"subcommand:pick" help:"pick a worktree (empty → fzf; name → navigate)"`
+	Main     *mainCmd     `arg:"subcommand:main" help:"switch to the main worktree"`
+	Prev     *prevCmd     `arg:"subcommand:-" help:"previous worktree"`
+	New      *newCmd      `arg:"subcommand:new" help:"create worktree ('.') or task ('title')"`
+	Status   *statusCmd   `arg:"subcommand:status" help:"show plan.toml (no plan.toml here → work ls -wW)"`
+	Set      *setCmd      `arg:"subcommand:set" help:"multiselect + set status/due"`
+	Edit     *editCmd     `arg:"subcommand:edit" help:"edit plan.toml (-a for batch status editor)"`
+	Clean    *cleanCmd    `arg:"subcommand:clean" help:"remove worktrees with merged/closed PRs"`
+	Rm       *rmCmd       `arg:"subcommand:rm" help:"remove a worktree"`
+	Promote  *promoteCmd  `arg:"subcommand:promote" help:"fold tasks into new worktree from current branch"`
+	Sync     *syncCmd     `arg:"subcommand:sync" help:"sync plan with github"`
+	Install  *installCmd  `arg:"subcommand:install" help:"install the shim into your shellrc"`
 	Legend   *legendCmd   `arg:"subcommand:legend" help:"print the icon legend"`
 	Validate *validateCmd `arg:"subcommand:validate" help:"parse plan.toml (-a for every plan)"`
 	Config   *configCmd   `arg:"subcommand:config" help:"open ~/.config/work/config.toml in $EDITOR"`

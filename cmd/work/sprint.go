@@ -487,7 +487,6 @@ func resolveAssignees(cfg []string) ([]string, error) {
 	return out, nil
 }
 
-
 // dueNote renders a due date for reconcile summary lines, or "none" when
 // the plan has no due set (so the "→ new-date" side reads cleanly).
 func dueNote(t time.Time) string {

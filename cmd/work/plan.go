@@ -93,7 +93,7 @@ func commentHasLocalWork(c comment) bool {
 // compactPlan drops entries from p's array fields that carry no meaningful
 // data (blank URLs are the tell — they're stubs from seeded plans). Returns
 // a copy — the caller's plan is not mutated. Applied at write time to keep
-// plan.toml files free of `[[issue]] url = ''` clutter.
+// plan.toml files free of `[[issue]] url = ”` clutter.
 func compactPlan(p plan) plan {
 	issues := p.Issues[:0:0]
 	for _, i := range p.Issues {
@@ -165,9 +165,9 @@ type IssueProject struct {
 }
 
 type PR struct {
-	Title     string    `toml:"title"`
-	Mergeable string    `toml:"mergeable"`
-	URL       string    `toml:"url"`
+	Title     string `toml:"title"`
+	Mergeable string `toml:"mergeable"`
+	URL       string `toml:"url"`
 	// State is the PR's lifecycle: OPEN / CLOSED / MERGED. Populated by
 	// syncRoot from prForBranch. diffPlans watches transitions so merged
 	// PRs surface as "pr: OPEN → MERGED" in the sync line.
@@ -252,4 +252,3 @@ func writePlan(p plan) error {
 	}
 	return nil
 }
-

@@ -58,8 +58,8 @@ func TestBuildStatusLookup(t *testing.T) {
 
 func TestBuildStatusLookupCaseAndSpace(t *testing.T) {
 	in := map[string][]string{
-		"  OPEN  ":  {"  In Sprint  "},
-		"WORKING":   {"In progress"},
+		"  OPEN  ": {"  In Sprint  "},
+		"WORKING":  {"In progress"},
 	}
 	got := buildStatusLookup(in)
 	if got["in sprint"] != statusOpen {
@@ -84,4 +84,3 @@ func TestSortedIgnoredCols(t *testing.T) {
 		t.Errorf("got %v, want %v", got, want)
 	}
 }
-

@@ -226,7 +226,8 @@ func runSync(args *syncCmd) error {
 // stays focused on real (or would-be) mutations and errors.
 //
 // Shape matches sprint reconcile lines:
-//   {would update|updated} <name> (<detail>)
+//
+//	{would update|updated} <name> (<detail>)
 func reportWorktreeSync(name string, changed bool, note string, err error, dryRun bool) {
 	verb := "updated"
 	if dryRun {
