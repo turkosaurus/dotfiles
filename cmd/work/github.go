@@ -130,8 +130,8 @@ type prBranchInfo struct {
 	MergedAt string // ISO timestamp; empty when not merged
 }
 
-// prForBranch returns the most-recent PR summary for the given head branch,
-// or nil if none exists.
+// prForBranch returns the most recent PR from this repo for the given head
+// branch, or nil if none exists.
 func prForBranch(owner, repo, branch string) (*prBranchInfo, error) {
 	client, err := api.DefaultGraphQLClient()
 	if err != nil {
@@ -141,9 +141,10 @@ func prForBranch(owner, repo, branch string) (*prBranchInfo, error) {
 		Repository struct {
 			PullRequests struct {
 				Nodes []struct {
-					URL      string
-					State    string
-					MergedAt string
+					URL               string
+					State             string
+					MergedAt          string
+					IsCrossRepository bool
 				}
 			}
 		}
@@ -157,11 +158,15 @@ func prForBranch(owner, repo, branch string) (*prBranchInfo, error) {
 		}
 		return nil, fmt.Errorf("query pr-by-branch %s/%s@%s: %w", owner, repo, branch, err)
 	}
-	if len(resp.Repository.PullRequests.Nodes) == 0 {
-		return nil, nil
+	// A fork can open a PR from a branch with the same name as ours.
+	// Only a PR from this repo is ours to act on.
+	for _, n := range resp.Repository.PullRequests.Nodes {
+		if n.IsCrossRepository {
+			continue
+		}
+		return &prBranchInfo{URL: n.URL, State: n.State, MergedAt: n.MergedAt}, nil
 	}
-	n := resp.Repository.PullRequests.Nodes[0]
-	return &prBranchInfo{URL: n.URL, State: n.State, MergedAt: n.MergedAt}, nil
+	return nil, nil
 }
 
 // parseGHURL splits https://github.com/owner/repo/{issues|pull}/N into parts.
