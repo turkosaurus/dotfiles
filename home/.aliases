@@ -11,5 +11,9 @@ alias ww='work -wW'
 alias ws='work status'
 
 # nvim inline diff view (gitsigns)
-alias nvd='nvim +Diff'
-alias nvD='nvim +DiffMain'
+# functions, not aliases, so nvd can take a rev: nvd abc123
+unalias nvd nvD nvr nvc 2>/dev/null
+nvd() { nvim "+Diff $*"; }    # uncommitted, or everything since a rev
+nvD() { nvim +DiffBranch; }   # whole branch since it left origin's default
+nvr() { nvim +DiffReviewed; } # since the last :Reviewed mark
+nvc() { nvim +DiffCommits; }  # browse branch commits in diffview

@@ -44,6 +44,103 @@ local function git(args, cwd)
 	return vim.split(vim.trim(res.stdout or ""), "\n", { trimempty = true })
 end
 
+-- Directory git commands run from: the current file's directory,
+-- else the cwd. Also reports whether the buffer is a real file.
+local function buf_context()
+	local cur = vim.api.nvim_buf_get_name(0)
+	local is_file = cur ~= "" and vim.fn.filereadable(cur) == 1
+	return cur, is_file, is_file and vim.fs.dirname(cur) or vim.fn.getcwd()
+end
+
+-- Diff bases. Each resolver takes a cwd and returns a commit sha,
+-- or nil plus a reason.
+
+-- origin's default branch (origin/HEAD), else a local main/master.
+local function default_branch(cwd)
+	local head = git({ "rev-parse", "--abbrev-ref", "origin/HEAD" }, cwd)
+	if head then
+		return head[1]
+	end
+	for _, b in ipairs({ "main", "master" }) do
+		if git({ "rev-parse", "--verify", "--quiet", b }, cwd) then
+			return b
+		end
+	end
+	return nil
+end
+
+-- Where this branch left the default branch. Diffing against the
+-- merge-base, not the branch tip, keeps commits that landed on the
+-- default branch since the fork out of the view.
+local function branch_base(cwd)
+	local def = default_branch(cwd)
+	if not def then
+		return nil, "no origin/HEAD, main, or master"
+	end
+	local mb, err = git({ "merge-base", "HEAD", def }, cwd)
+	if not mb then
+		return nil, err
+	end
+	return mb[1]
+end
+
+-- refs/reviewed/<branch> holds the last commit marked reviewed. It
+-- is a local ref: never pushed, shared across worktrees.
+local function reviewed_ref(cwd)
+	local br = git({ "symbolic-ref", "--short", "HEAD" }, cwd)
+	if not br then
+		return nil, "detached HEAD has no reviewed mark"
+	end
+	return "refs/reviewed/" .. br[1]
+end
+
+-- Last reviewed commit, falling back to the branch base when nothing
+-- is marked yet.
+local function reviewed_base(cwd)
+	local ref, err = reviewed_ref(cwd)
+	if not ref then
+		return nil, err
+	end
+	local sha = git({ "rev-parse", "--verify", "--quiet", ref }, cwd)
+	if not sha then
+		vim.notify("nothing marked reviewed; showing whole branch", vim.log.levels.INFO)
+		return branch_base(cwd)
+	end
+	-- a rebase leaves the mark off-branch: the content diff still
+	-- works but also carries whatever the rebase pulled in
+	if not git({ "merge-base", "--is-ancestor", sha[1], "HEAD" }, cwd) then
+		vim.notify("branch rewritten since review; diff may include upstream changes", vim.log.levels.WARN)
+	end
+	return sha[1]
+end
+
+-- Point refs/reviewed/<branch> at rev (default HEAD).
+local function mark_reviewed(rev)
+	local _, _, cwd = buf_context()
+	local ref, err = reviewed_ref(cwd)
+	if not ref then
+		vim.notify("reviewed: " .. err, vim.log.levels.WARN)
+		return
+	end
+	local sha, rerr = git({ "rev-parse", "--verify", (rev or "HEAD") .. "^{commit}" }, cwd)
+	if not sha then
+		vim.notify("reviewed: " .. rerr, vim.log.levels.WARN)
+		return
+	end
+	local ok, uerr = git({ "update-ref", "-m", "marked reviewed", ref, sha[1] }, cwd)
+	if not ok then
+		vim.notify("reviewed: " .. uerr, vim.log.levels.ERROR)
+		return
+	end
+	local msg = "marked " .. sha[1]:sub(1, 7) .. " reviewed"
+	local dirty = git({ "status", "--porcelain" }, cwd)
+	if dirty and #dirty > 0 then
+		vim.notify(msg .. "; uncommitted changes are not covered", vim.log.levels.WARN)
+	else
+		vim.notify(msg, vim.log.levels.INFO)
+	end
+end
+
 -- Repo-view state while the file panel is open: root, file list,
 -- current index, and the file buffers given <tab> maps (cleaned up
 -- on close).
@@ -281,9 +378,15 @@ local function file_panel(base)
 	local ns = vim.api.nvim_create_namespace("inline_diff_panel")
 	for i, f in ipairs(st.files) do
 		local s = stats[f]
+		local vt
 		if s then
+			vt = { { "+" .. s[1] .. " ", "GitSignsAdd" }, { "-" .. s[2], "GitSignsDelete" } }
+		elseif st.untracked[f] then
+			vt = { { "new", "GitSignsAdd" } }
+		end
+		if vt then
 			vim.api.nvim_buf_set_extmark(buf, ns, i - 1, 0, {
-				virt_text = { { "+" .. s[1] .. " ", "GitSignsAdd" }, { "-" .. s[2], "GitSignsDelete" } },
+				virt_text = vt,
 				virt_text_pos = "right_align",
 			})
 		end
@@ -362,9 +465,16 @@ vim.api.nvim_create_autocmd("TabClosed", {
 -- `launch` (the :Diff CLI entry) reuses the current tab instead of
 -- opening a new one.
 local function inline_diff(base, launch)
-	local cur = vim.api.nvim_buf_get_name(0)
-	local is_file = cur ~= "" and vim.fn.filereadable(cur) == 1
-	local cwd = is_file and vim.fs.dirname(cur) or vim.fn.getcwd()
+	local cur, is_file, cwd = buf_context()
+	-- base: nil (index), a rev string, or a resolver from above
+	if type(base) == "function" then
+		local sha, rerr = base(cwd)
+		if not sha then
+			vim.notify("inline diff: " .. rerr, vim.log.levels.WARN)
+			return
+		end
+		base = sha
+	end
 	local args = { "diff", "--name-only" }
 	if base then
 		table.insert(args, base)
@@ -373,6 +483,14 @@ local function inline_diff(base, launch)
 	if not files then
 		vim.notify("inline diff: " .. err, vim.log.levels.WARN)
 		return
+	end
+	-- git diff never lists untracked files, which hides anything new
+	-- that is not yet committed or staged
+	local untracked = {}
+	local others = git({ "ls-files", "--others", "--exclude-standard", "--full-name", ":/" }, cwd)
+	for _, f in ipairs(others or {}) do
+		untracked[f] = true
+		table.insert(files, f)
 	end
 	if #files == 0 then
 		vim.notify("no changes", vim.log.levels.INFO)
@@ -398,22 +516,53 @@ local function inline_diff(base, launch)
 		vim.t.inline_diff = true
 		view_tab = vim.api.nvim_get_current_tabpage()
 	end
-	panel_state = { root = root, files = files, idx = idx or 1, mapped = {} }
+	panel_state = { root = root, files = files, untracked = untracked, idx = idx or 1, mapped = {} }
 	inline_diff_enable(base)
 	file_panel(base)
 	panel_open_file()
 end
 
--- Launch straight into the view: nvim +Diff [file], or +DiffMain
--- to diff against main without having to quote "+Diff main". Both
--- run after the first buffer loads, so gitsigns (event BufEnter)
--- is already attached.
+-- Launch straight into the view from the shell (nvd/nvD/nvr/nvc).
+-- These run after the first buffer loads, so gitsigns (event
+-- BufEnter) is already attached.
+--   :Diff [rev]     uncommitted changes, or everything since rev
+--   :DiffBranch     whole branch since it left the default branch
+--   :DiffMain       same as :DiffBranch (kept for muscle memory)
+--   :DiffReviewed   since the last :Reviewed mark
+--   :Reviewed [rev] mark rev (default HEAD) reviewed on this branch
+--   :DiffCommits [rev]  browse commits since rev (default branch
+--                   base) in diffview
 vim.api.nvim_create_user_command("Diff", function(opts)
 	inline_diff(opts.args ~= "" and opts.args or nil, true)
 end, { nargs = "?", desc = "Inline diff" })
+vim.api.nvim_create_user_command("DiffBranch", function()
+	inline_diff(branch_base, true)
+end, { desc = "Inline diff vs branch base" })
 vim.api.nvim_create_user_command("DiffMain", function()
-	inline_diff("main", true)
-end, { desc = "Inline diff vs main" })
+	inline_diff(branch_base, true)
+end, { desc = "Inline diff vs branch base" })
+vim.api.nvim_create_user_command("DiffReviewed", function()
+	inline_diff(reviewed_base, true)
+end, { desc = "Inline diff since last review mark" })
+vim.api.nvim_create_user_command("Reviewed", function(opts)
+	mark_reviewed(opts.args ~= "" and opts.args or nil)
+end, { nargs = "?", desc = "Mark commit reviewed" })
+
+local function diff_commits(rev)
+	local _, _, cwd = buf_context()
+	if not rev then
+		local err
+		rev, err = branch_base(cwd)
+		if not rev then
+			vim.notify("commits: " .. err, vim.log.levels.WARN)
+			return
+		end
+	end
+	vim.cmd("DiffviewFileHistory --range=" .. vim.fn.fnameescape(rev) .. "..HEAD")
+end
+vim.api.nvim_create_user_command("DiffCommits", function(opts)
+	diff_commits(opts.args ~= "" and opts.args or nil)
+end, { nargs = "?", desc = "Browse branch commits" })
 
 local function diff_close()
 	if not (vim.t.inline_diff or require("gitsigns.config").config.linehl) then
@@ -449,9 +598,30 @@ return {
 		{
 			"<leader>gD",
 			function()
-				inline_diff("main")
+				inline_diff(branch_base)
 			end,
-			desc = "Inline diff vs main",
+			desc = "Inline diff vs branch base",
+		},
+		{
+			"<leader>gr",
+			function()
+				inline_diff(reviewed_base)
+			end,
+			desc = "Inline diff since reviewed",
+		},
+		{
+			"<leader>gR",
+			function()
+				mark_reviewed()
+			end,
+			desc = "Mark HEAD reviewed",
+		},
+		{
+			"<leader>gc",
+			function()
+				diff_commits()
+			end,
+			desc = "Browse branch commits",
 		},
 		{ "<leader>gq", diff_close, desc = "Close diff" },
 		{ "<leader>gQ", "<cmd>confirm qa<cr>", desc = "Quit vim" },
@@ -490,6 +660,8 @@ return {
 	},
 	opts = {
 		signs = signs,
+		-- new files in the diff view need signs and highlights too
+		attach_to_untracked = true,
 		current_line_blame = true,
 		current_line_blame_formatter = "[<abbrev_sha>] <summary> • <author>, <author_time:%R> ",
 		current_line_blame_opts = {
