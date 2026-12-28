@@ -1,6 +1,6 @@
 ---
 name: write
-description: Style guide for human-readable text; prose, techincal documentation, incident summaries, issues, or PR bodies.
+description: Style guide for human-readable text; prose, technical documentation, incident summaries, issues, or PR bodies.
 ---
 
 # write
@@ -12,7 +12,7 @@ Use structured data wherever possible, such as bulleted facts anchored to eviden
 
 ## principles
 
-- achieve clarity though brevity
+- achieve clarity through brevity
 - avoid _be_ verbs; find the most specific verb for the action or relationship
 - rely on links or footnotes to provide context, keeping verbiage focused
 - whittle down flowery prose until only minimum, essential, and direct verbiage exist
