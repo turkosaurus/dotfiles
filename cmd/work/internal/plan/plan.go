@@ -262,7 +262,7 @@ func Glob() ([]string, error) {
 }
 
 // ErrUnmigrated refuses a dir that still has only a legacy plan.toml.
-var ErrUnmigrated = errors.New("unmigrated: run ~/w/.work-migrate.sh")
+var ErrUnmigrated = errors.New("unmigrated: legacy plan.toml, no .work/meta.toml")
 
 // IsUnmigrated reports whether dir has a legacy plan.toml and no
 // .work/meta.toml. Such a dir is reported, never read or written.
