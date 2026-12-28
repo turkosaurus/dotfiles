@@ -9,22 +9,23 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cli/go-gh/v2/pkg/api"
 	"github.com/pterm/pterm"
+	"github.com/turkosaurus/dotfiles/cmd/work/internal/gh"
+	"github.com/turkosaurus/dotfiles/cmd/work/internal/plan"
 )
 
 // sprintFetchResult carries the items pre-fetched from GitHub plus the
-// config context needed to reconcile them. Used by runSyncAll to overlap
+// config context needed to reconcile them. Used by fetchAll to overlap
 // the sprint fetch with the worktree loop.
 type sprintFetchResult struct {
-	items    []projectItem
+	items    []gh.ProjectItem
 	config   config
 	err      error
 	disabled bool // config.sprint.project_url is empty
 }
 
 // fetchSprint reads config, resolves assignees, and fetches project items.
-// Split out from reconcileSprint so runSyncAll can overlap the fetch with
+// Split out from reconcileSprint so fetchAll can overlap the fetch with
 // the worktree loop. onFirstReply, when set, is invoked once the very
 // first search page returns — useful for driving a 3-tick progress bar
 // where the first tick means "server started responding".
@@ -53,7 +54,7 @@ func fetchSprint(onFirstReply func()) sprintFetchResult {
 		return sprintFetchResult{config: c, disabled: true}
 	}
 
-	items, err := fetchSprintItems(owner, num, assignees, onFirstReply)
+	items, err := gh.SprintItems(owner, num, assignees, onFirstReply)
 	if err != nil {
 		return sprintFetchResult{err: fmt.Errorf("sprint: %w", err)}
 	}
@@ -61,7 +62,7 @@ func fetchSprint(onFirstReply func()) sprintFetchResult {
 }
 
 // reconcileSprint applies the fetched items to local plans: creates new
-// tasks for untracked URLs and updates status on tracked ones. All disk
+// stubs for untracked URLs and updates status on tracked ones. All disk
 // writes happen here, so callers should ensure any concurrent goroutine
 // touching the same plans has completed before invoking.
 //
@@ -77,8 +78,8 @@ type sprintOutput struct {
 // table by sprintOutput.flush() — always labeled "sprint (proposed)"
 // since it precedes the confirm.
 type reconcileStats struct {
-	created, updated, skipped, blocked, total int
-	ignoredByCol                              map[string]int
+	created, updated, skipped, total int
+	ignoredByCol                     map[string]int
 	// disabled means no sync happened (no project_url, empty status_fields, etc.)
 	disabled bool
 }
@@ -136,21 +137,20 @@ func planSprint(r sprintFetchResult, dryRun bool) (sprintOutput, []sprintAction,
 	}
 
 	var actions []sprintAction
-	var created, updated, skipped, blocked int
+	var created, updated, skipped int
 	ignoredByCol := map[string]int{}
 	for _, it := range items {
 		if it.Content.URL == "" {
 			continue
 		}
 		// GitHub-closed issues override the column mapping. If we have a
-		// local plan tracking it, force target = closed (and let the block
-		// caveat handle plans with pending tasks[]). If we don't have a
-		// local plan, skip — no point creating a task for something already
-		// done on the server.
-		var target statusKind
+		// local plan tracking it, force target = closed. If we don't have
+		// a local plan, skip — no point creating a stub for something
+		// already done on the server.
+		var target plan.Status
 		var ok bool
 		if it.Closed {
-			target, ok = statusClosed, true
+			target, ok = plan.StatusClosed, true
 		} else {
 			target, ok = lookup[strings.ToLower(strings.TrimSpace(it.Status))]
 			if !ok {
@@ -173,49 +173,50 @@ func planSprint(r sprintFetchResult, dryRun bool) (sprintOutput, []sprintAction,
 			label := planLabel(*p)
 			stampNeeded := issueNeedsStamp(*p, it.Content.URL, c.Sprint.ProjectURL, it.Status)
 			updateIssueProject(p, it.Content.URL, c.Sprint.ProjectURL, it.Status)
+			// Actions run after a prompt and after the footer pass, so
+			// each re-reads its plan under the lock and reapplies its own
+			// change rather than writing back this snapshot.
+			path, url, projURL, col := p.Path, it.Content.URL, c.Sprint.ProjectURL, it.Status
+			stamp := func(q *plan.Plan) { updateIssueProject(q, url, projURL, col) }
 			// The iteration this item now sits in on the board. If the
 			// item was rolled into a new sprint since the plan was created,
 			// refresh due so it tracks the current iteration end instead
 			// of pointing back at a past one.
 			dueDrifted := !it.SprintEnd.IsZero() &&
 				!p.Due.Equal(it.SprintEnd) &&
-				target != statusClosed
+				target != plan.StatusClosed
 			if p.Status == target {
 				// Closed items that stay closed are done — no summary
 				// noise, no stamp write. Everything else may still need
 				// a silent stamp if project fields drifted.
-				if target == statusClosed {
+				if target == plan.StatusClosed {
 					continue
 				}
 				if dueDrifted {
 					note := fmt.Sprintf("due: %s → %s",
 						dueNote(p.Due), it.SprintEnd.Format("2006-01-02"))
 					out.info("%s %s (%s)", updateVerb, label, note)
-					pRef, newDue := p, it.SprintEnd
+					newDue := it.SprintEnd
 					actions = append(actions, sprintAction{
 						label: label,
 						do: func() error {
-							pRef.Due = newDue
-							return writePlan(*pRef)
+							return plan.Update(path, func(q *plan.Plan) {
+								stamp(q)
+								q.Due = newDue
+							})
 						},
 					})
 					updated++
 					continue
 				}
 				if stampNeeded {
-					pCopy := *p
 					actions = append(actions, sprintAction{
 						label:  label,
 						silent: true,
-						do:     func() error { return writePlan(pCopy) },
+						do:     func() error { return plan.Update(path, stamp) },
 					})
 				}
 				skipped++
-				continue
-			}
-			if target == statusClosed && len(p.Tasks) > 0 {
-				out.warn("keeping open %s (%d task(s) remain)", label, len(p.Tasks))
-				blocked++
 				continue
 			}
 			note := fmt.Sprintf("%s → %s", p.Status, target)
@@ -223,45 +224,49 @@ func planSprint(r sprintFetchResult, dryRun bool) (sprintOutput, []sprintAction,
 				note += fmt.Sprintf(", due → %s", it.SprintEnd.Format("2006-01-02"))
 			}
 			out.info("%s %s (%s)", updateVerb, label, note)
-			pRef, tgt, newDue, applyDue := p, target, it.SprintEnd, dueDrifted
+			tgt, newDue, applyDue := target, it.SprintEnd, dueDrifted
 			actions = append(actions, sprintAction{
 				label: label,
 				do: func() error {
-					if applyDue {
-						pRef.Due = newDue
-					}
-					return updatePlanStatus(pRef, tgt)
+					return plan.Update(path, func(q *plan.Plan) {
+						stamp(q)
+						if applyDue {
+							q.Due = newDue
+						}
+						q.Status = tgt
+					})
 				},
 			})
 			updated++
 			continue
 		}
 
-		// Never create a fresh task for an already-closed issue — pointless
+		// Never create a fresh stub for an already-closed issue — pointless
 		// noise. (Existing tracked plans still get updated to closed above.)
 		if it.Closed {
 			skipped++
 			continue
 		}
+		// Stubs live at ~/w/<repo>/<issue num>; a PR or draft item has no
+		// stub to create.
+		if _, _, err := plan.IssueRef(it.Content.URL); err != nil {
+			out.warn("skip %s: not an issue, no stub to create", it.Content.URL)
+			skipped++
+			continue
+		}
 		createNote := fmt.Sprintf("new → %s", target)
 		out.info("%s %s (%s)", createVerb, title, createNote)
-		urlCopy, titleCopy, tgt, projURL, itStatus, sprintEnd := it.Content.URL, title, target, c.Sprint.ProjectURL, it.Status, it.SprintEnd
+		iss := plan.Issue{
+			URL:     it.Content.URL,
+			Title:   title,
+			Project: plan.IssueProject{URL: c.Sprint.ProjectURL, Status: it.Status},
+		}
+		tgt, sprintEnd := target, it.SprintEnd
 		actions = append(actions, sprintAction{
-			label: titleCopy,
+			label: title,
 			do: func() error {
-				np, err := newTask(titleCopy, tgt, sprintEnd)
-				if err != nil {
-					return err
-				}
-				np.Issues = append(np.Issues, Issue{
-					URL:   urlCopy,
-					Title: titleCopy,
-					Project: IssueProject{
-						URL:    projURL,
-						Status: itStatus,
-					},
-				})
-				return writePlan(np)
+				_, err := plan.NewStub(iss, tgt, sprintEnd)
+				return err
 			},
 		})
 		created++
@@ -271,7 +276,6 @@ func planSprint(r sprintFetchResult, dryRun bool) (sprintOutput, []sprintAction,
 		created:      created,
 		updated:      updated,
 		skipped:      skipped,
-		blocked:      blocked,
 		total:        len(items),
 		ignoredByCol: ignoredByCol,
 	}
@@ -340,7 +344,7 @@ func applySilentSprint(actions []sprintAction, out *sprintOutput) int {
 // issueNeedsStamp reports whether the linked issue in p already has the
 // project.url and project.status we're about to stamp. Used to short-
 // circuit no-op writes on subsequent syncs after the initial stamp.
-func issueNeedsStamp(p plan, url, projectURL, status string) bool {
+func issueNeedsStamp(p plan.Plan, url, projectURL, status string) bool {
 	for _, i := range p.Issues {
 		if i.URL == url {
 			return i.Project.URL != projectURL || i.Project.Status != status
@@ -383,7 +387,6 @@ func renderSprintTable(s reconcileStats) {
 		{"created", strconv.Itoa(s.created)},
 		{"updated", strconv.Itoa(s.updated)},
 		{"unchanged", strconv.Itoa(s.skipped)},
-		{"kept open (has tasks)", strconv.Itoa(s.blocked)},
 		{"ignored", strconv.Itoa(ignored)},
 	}
 	// Per-column ignored breakdown is noise for the common case; only
@@ -404,19 +407,19 @@ func renderSprintTable(s reconcileStats) {
 }
 
 // planLabel returns a human-friendly identifier for a plan — its title if
-// set, falling back to the relative path (matches how tasks are labeled
-// on creation and mirrors the picker's Name column).
-func planLabel(p plan) string {
+// set, falling back to the relative path (mirrors the picker's Name
+// column).
+func planLabel(p plan.Plan) string {
 	if p.Title != "" {
 		return p.Title
 	}
-	return relPath(p.Path)
+	return plan.RelPath(p.Path)
 }
 
 // updateIssueProject stamps or refreshes the project.url + project.status
 // on the issue in p matching url. No-op when the issue isn't found (caller
 // invariant: url came from p.Issues in the first place).
-func updateIssueProject(p *plan, url, projectURL, status string) {
+func updateIssueProject(p *plan.Plan, url, projectURL, status string) {
 	for i := range p.Issues {
 		if p.Issues[i].URL == url {
 			p.Issues[i].Project.URL = projectURL
@@ -467,7 +470,7 @@ func resolveAssignees(cfg []string) ([]string, error) {
 		}
 		if a == "@me" {
 			if meCache == "" {
-				login, err := currentGitHubLogin()
+				login, err := gh.Login()
 				if err != nil {
 					return nil, err
 				}
@@ -490,82 +493,6 @@ func dueNote(t time.Time) string {
 	return t.Format("2006-01-02")
 }
 
-// updatePlanStatus rewrites p's status. For task plans the underlying file is
-// moved into the correct ~/w/t/<status>/ directory; for worktree plans the
-// file stays put and just gets rewritten.
-func updatePlanStatus(p *plan, target statusKind) error {
-	if isTaskPath(p.Path) {
-		np, err := moveTask(*p, target)
-		if err != nil {
-			return err
-		}
-		*p = np
-		return nil
-	}
-	p.Status = target
-	return writePlan(*p)
-}
-
-// isTaskPath reports whether path lives under the task root (~/w/t/…).
-func isTaskPath(p string) bool {
-	return strings.HasPrefix(p, defaultTaskDir+"/")
-}
-
-// projectItem mirrors the subset of `gh project item-list --format json` we
-// consume. Extra fields are ignored.
-type projectItem struct {
-	Title     string             `json:"title"`
-	Status    string             `json:"status"`
-	Closed    bool               `json:"closed"` // GitHub issue/PR state, not project column
-	Assignees []string           `json:"assignees"`
-	Content   projectItemContent `json:"content"`
-	// SprintEnd is the last day of the item's iteration on the Sprint
-	// field (startDate + duration - 1, midnight local). Zero when the
-	// item isn't assigned to any iteration on this project.
-	SprintEnd time.Time `json:"-"`
-}
-
-type projectItemContent struct {
-	URL   string `json:"url"`
-	Title string `json:"title"`
-	Type  string `json:"type"`
-}
-
-// currentGitHubLogin queries `{ viewer { login } }` and returns the
-// authenticated user's handle. Used to expand "@me" in config.sprint.assignees.
-func currentGitHubLogin() (string, error) {
-	client, err := api.DefaultGraphQLClient()
-	if err != nil {
-		return "", fmt.Errorf("gh client: %w", err)
-	}
-	var resp struct {
-		Viewer struct{ Login string }
-	}
-	if err := client.Do(`query { viewer { login } }`, nil, &resp); err != nil {
-		if rl := asGhRateLimit(err); rl != nil {
-			return "", rl
-		}
-		return "", fmt.Errorf("viewer: %w", err)
-	}
-	return resp.Viewer.Login, nil
-}
-
-// iterationEnd returns the last day of an iteration (startDate + duration
-// - 1) at midnight local. startDate arrives as "YYYY-MM-DD" from the
-// ProjectV2ItemFieldIterationValue payload; duration is in days. Any
-// missing / unparseable input yields the zero Time — callers should
-// check IsZero() before using the result.
-func iterationEnd(startDate string, duration int) time.Time {
-	if startDate == "" || duration <= 0 {
-		return time.Time{}
-	}
-	t, err := time.ParseInLocation("2006-01-02", startDate, time.Local)
-	if err != nil {
-		return time.Time{}
-	}
-	return t.AddDate(0, 0, duration-1)
-}
-
 // projectURLRe matches https://github.com/{orgs|users}/<owner>/projects/<n>
 var projectURLRe = regexp.MustCompile(`^https://github\.com/(?:orgs|users)/([^/]+)/projects/(\d+)/?$`)
 
@@ -581,173 +508,77 @@ func parseProjectURL(u string) (owner string, number int, err error) {
 	return m[1], n, nil
 }
 
-// searchNode mirrors the subset of the GraphQL response we consume for one
-// search hit. Extracted so the paginated fetch loop can reuse it without
-// re-declaring the anonymous shape.
-type searchNode struct {
-	URL          string
-	Title        string
-	Closed       bool // true if the issue/PR is closed on GitHub
-	Assignees    struct{ Nodes []struct{ Login string } }
-	ProjectItems struct {
-		Nodes []struct {
-			Project struct{ Number int }
-			// Status holds the current column name; Sprint holds the
-			// iteration this item is assigned to (startDate + duration
-			// in days). Both come back as the GraphQL union type when
-			// unset — an empty struct — so callers must check .Name /
-			// .StartDate before use.
-			Status struct{ Name string } `json:"status"`
-			Sprint struct {
-				StartDate string `json:"startDate"`
-				Duration  int    `json:"duration"`
-			} `json:"sprint"`
-		}
-	}
-}
-
-// sprintSearchResponse wraps searchNode with the pagination cursor GitHub
-// returns on the `search` connection.
-type sprintSearchResponse struct {
-	Search struct {
-		PageInfo struct {
-			HasNextPage bool
-			EndCursor   string
-		}
-		Nodes []searchNode
-	}
-}
-
-// fetchSprintItems runs the sprint GraphQL query per assignee, scoped
-// server-side by `assignee:X project:owner/N`. Follows the search cursor
-// until `hasNextPage` is false so we never truncate at 100. Results are
-// dedup'd by URL across assignees.
-//
-// onFirstReply, if non-nil, is invoked exactly once after the first page
-// of the first assignee returns successfully — used by callers to advance
-// a progress bar to "server has replied" before all pagination completes.
-func fetchSprintItems(owner string, num int, assignees []string, onFirstReply func()) ([]projectItem, error) {
-	client, err := api.DefaultGraphQLClient()
-	if err != nil {
-		return nil, fmt.Errorf("gh client: %w", err)
-	}
-	seen := map[string]bool{}
-	var out []projectItem
-	firstReplyFired := false
-	for _, a := range assignees {
-		q := fmt.Sprintf("assignee:%s project:%s/%d", a, owner, num)
-		cursor := ""
-		for {
-			var resp sprintSearchResponse
-			vars := map[string]interface{}{"q": q}
-			if cursor != "" {
-				vars["after"] = cursor
-			} else {
-				vars["after"] = nil
-			}
-			if err := client.Do(sprintQuery, vars, &resp); err != nil {
-				if rl := asGhRateLimit(err); rl != nil {
-					return nil, rl
-				}
-				return nil, fmt.Errorf("search %q: %w", q, err)
-			}
-			if !firstReplyFired && onFirstReply != nil {
-				onFirstReply()
-				firstReplyFired = true
-			}
-			for _, n := range resp.Search.Nodes {
-				if n.URL == "" || seen[n.URL] {
-					continue
-				}
-				var status string
-				var sprintEnd time.Time
-				for _, pi := range n.ProjectItems.Nodes {
-					if pi.Project.Number == num {
-						status = pi.Status.Name
-						sprintEnd = iterationEnd(pi.Sprint.StartDate, pi.Sprint.Duration)
-						break
-					}
-				}
-				logins := make([]string, 0, len(n.Assignees.Nodes))
-				for _, ass := range n.Assignees.Nodes {
-					logins = append(logins, ass.Login)
-				}
-				out = append(out, projectItem{
-					Title:     n.Title,
-					Status:    status,
-					Closed:    n.Closed,
-					Assignees: logins,
-					Content:   projectItemContent{URL: n.URL, Title: n.Title},
-					SprintEnd: sprintEnd,
-				})
-				seen[n.URL] = true
-			}
-			if !resp.Search.PageInfo.HasNextPage {
-				break
-			}
-			// Guard against an infinite loop if the server ever returns
-			// HasNextPage=true with an empty cursor (spec violation, but
-			// cheap insurance).
-			if resp.Search.PageInfo.EndCursor == "" {
-				return nil, fmt.Errorf("search %q: server reported more pages but no cursor", q)
-			}
-			cursor = resp.Search.PageInfo.EndCursor
-		}
-	}
-	return out, nil
-}
-
 // trackedPlans walks every plan under ~/w and returns a URL → *plan map,
-// covering worktree plans and task plans alike. When the same URL appears in
-// more than one plan, the last one wins — not ideal but sprint-sync is a
-// best-effort reconciliation and duplicates are the user's problem to resolve
-// (via `work merge`, `work rm`, or `work convert`).
-func trackedPlans() (map[string]*plan, error) {
-	set := map[string]*plan{}
-	scan := func(pattern string) error {
-		matches, err := filepath.Glob(pattern)
-		if err != nil {
-			return err
-		}
+// covering issue stubs and worktree plans. A stub beats any other plan
+// tracking the same URL: it is the issue's home, and a worktree started
+// from it shares its issue by design. Otherwise the last one scanned wins
+// — sprint-sync is a best-effort reconciliation and those duplicates are
+// the user's problem to resolve (via `work merge` or `work rm`).
+func trackedPlans() (map[string]*plan.Plan, error) {
+	set := map[string]*plan.Plan{}
+	rank := map[string]int{}
+	scan := func(matches []string) error {
 		for _, m := range matches {
-			p, err := readPlan(m)
+			p, err := plan.Read(m)
 			if err != nil {
 				continue
 			}
 			pc := p // copy so pointer is stable per match
+			r := planRank(m)
 			for _, iss := range p.Issues {
 				if iss.URL == "" {
 					continue
 				}
+				prev, dup := set[iss.URL]
+				if dup && r < rank[iss.URL] {
+					continue
+				}
 				// Two closed plans sharing an issue is settled history;
-				// only warn when at least one is still live.
-				if prev, dup := set[iss.URL]; dup && prev.Path != pc.Path &&
-					(prev.Status != statusClosed || pc.Status != statusClosed) {
+				// only warn when at least one is still live. A stub
+				// shared with anything is expected.
+				if dup && prev.Path != pc.Path && r == rankPlan && rank[iss.URL] == rankPlan &&
+					(prev.Status != plan.StatusClosed || pc.Status != plan.StatusClosed) {
 					pterm.Warning.Printfln("issue %s linked in two plans: %s and %s (fold with `work merge`)",
-						iss.URL, relPath(prev.Path), relPath(pc.Path))
+						iss.URL, plan.RelPath(prev.Path), plan.RelPath(pc.Path))
 				}
 				set[iss.URL] = &pc
+				rank[iss.URL] = r
 			}
 		}
 		return nil
 	}
-	if err := scan(filepath.Join(defaultWorkDir, "*", "*", planFileName)); err != nil {
+	wtPlans, err := plan.Glob()
+	if err != nil {
 		return nil, err
 	}
-	if err := scan(filepath.Join(defaultTaskDir, "*", "*.toml")); err != nil {
+	if err := scan(wtPlans); err != nil {
 		return nil, err
 	}
 	return set, nil
 }
 
+// Plan ranks for trackedPlans: higher wins when plans share an issue.
+const (
+	rankPlan = iota // worktree plan
+	rankStub
+)
+
+// planRank classifies a plan file for trackedPlans.
+func planRank(planPath string) int {
+	if plan.IsMetaPath(planPath) && plan.IsStub(filepath.Dir(filepath.Dir(planPath))) {
+		return rankStub
+	}
+	return rankPlan
+}
+
 // buildStatusLookup inverts config.sprint.status_fields (local → [remote])
-// into a lowercased remote-column → local-statusKind map so the item loop can
+// into a lowercased remote-column → local-plan.Status map so the item loop can
 // resolve columns in constant time. Columns not present in the returned map
 // are treated as "ignore" (never touched).
-func buildStatusLookup(fields map[string][]string) map[string]statusKind {
-	out := map[string]statusKind{}
+func buildStatusLookup(fields map[string][]string) map[string]plan.Status {
+	out := map[string]plan.Status{}
 	for local, remotes := range fields {
-		s := statusKind(strings.ToLower(strings.TrimSpace(local)))
+		s := plan.Status(strings.ToLower(strings.TrimSpace(local)))
 		for _, r := range remotes {
 			out[strings.ToLower(strings.TrimSpace(r))] = s
 		}

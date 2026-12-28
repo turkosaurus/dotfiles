@@ -10,7 +10,7 @@ func runLegend(_ *legendCmd) error {
 	rows := pterm.TableData{
 		{"glyph", "meaning"},
 		{iconWorktree, "worktree"},
-		{iconTask, "task"},
+		{iconStub, "issue stub (not started)"},
 		{iconStatusOpen, "status: open"},
 		{iconStatusWaiting, "status: waiting"},
 		{iconStatusWorking, "status: working"},

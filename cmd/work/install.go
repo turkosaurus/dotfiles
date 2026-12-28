@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -8,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/pterm/pterm"
+	"github.com/turkosaurus/dotfiles/cmd/work/internal/plan"
 )
 
 type installCmd struct {
@@ -170,12 +172,12 @@ func writeShim(rc, shim string) (shimResult, error) {
 	existing := string(data)
 	start, end, found := findShimBlock(existing)
 	if !found {
-		f, err := os.OpenFile(rc, os.O_APPEND|os.O_CREATE|os.O_WRONLY, planFileMode)
+		f, err := os.OpenFile(rc, os.O_APPEND|os.O_CREATE|os.O_WRONLY, plan.FileMode)
 		if err != nil {
 			return 0, fmt.Errorf("open %s: %w", rc, err)
 		}
-		defer f.Close()
-		if _, err := fmt.Fprintf(f, "\n%s", shim); err != nil {
+		_, werr := fmt.Fprintf(f, "\n%s", shim)
+		if err := errors.Join(werr, f.Close()); err != nil {
 			return 0, fmt.Errorf("write %s: %w", rc, err)
 		}
 		return shimAppended, nil
@@ -184,7 +186,7 @@ func writeShim(rc, shim string) (shimResult, error) {
 		return shimUnchanged, nil
 	}
 	newContent := existing[:start] + shim + existing[end:]
-	if err := os.WriteFile(rc, []byte(newContent), planFileMode); err != nil {
+	if err := os.WriteFile(rc, []byte(newContent), plan.FileMode); err != nil {
 		return 0, fmt.Errorf("write %s: %w", rc, err)
 	}
 	return shimReplaced, nil

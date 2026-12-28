@@ -31,13 +31,13 @@ stale_after = "14d"
 source = ""
 # Where worktrees live (created by 'work new .'). Default: ~/w.
 worktrees = "~/w"
-# Where tasks live. Default: <worktrees>/t.
-tasks = "~/w/t"
 # Where your clones live (informational, for now). Default: ~/p.
 repos = "~/p"
+# Prefix for branches made from a stub's slug, e.g. "jay-"; empty for none.
+branch_prefix = ""
 
 [sprint]
-# GitHub project board to pull tasks from on every 'work sync'.
+# GitHub project board to pull issues from on every 'work sync'.
 # Leave empty to disable sprint sync.
 project_url = ""
 
@@ -132,13 +132,13 @@ type pathConfig struct {
 	// Worktrees is where `work new .` moves branches into.
 	// Default: ~/w.
 	Worktrees string `toml:"worktrees"`
-	// Tasks is where per-status task files live. Default:
-	// <worktrees>/t.
-	Tasks string `toml:"tasks"`
 	// Repos is where the user's clones live. Purely informational
 	// today — reserved for future use (e.g. auto-discovery of repos
 	// to `work new .` from). Default: ~/p.
 	Repos string `toml:"repos"`
+	// BranchPrefix is prepended to a stub's slug to name the branch
+	// `work .` creates from it, e.g. "jay-". Empty for none.
+	BranchPrefix string `toml:"branch_prefix"`
 }
 
 // legacySourceConfig matches the pre-rename `[source]` section. See
@@ -148,7 +148,7 @@ type legacySourceConfig struct {
 }
 
 // sprintConfig holds the GitHub project URL and the mapping from local
-// statusKind → list of project column names to pull. Items whose column
+// plan.Status → list of project column names to pull. Items whose column
 // isn't listed anywhere in status_fields are ignored (nothing created,
 // nothing updated). Missing project_url disables sprint sync entirely.
 //
@@ -219,7 +219,6 @@ func loadConfig() (config, error) {
 	}
 	c.Path.Source = expandTilde(c.Path.Source)
 	c.Path.Worktrees = expandTilde(c.Path.Worktrees)
-	c.Path.Tasks = expandTilde(c.Path.Tasks)
 	c.Path.Repos = expandTilde(c.Path.Repos)
 	return c, nil
 }

@@ -1,34 +1,34 @@
 package main
 
 import (
+	"errors"
 	"fmt"
-	"path"
 	"sort"
 	"time"
 
 	"atomicgo.dev/keyboard/keys"
 	"github.com/pterm/pterm"
+	"github.com/turkosaurus/dotfiles/cmd/work/internal/plan"
 )
 
-// runMerge lets the user tab-select 2+ items (worktrees or tasks) and folds
-// them into one primary plan. Rules:
+// runMerge lets the user tab-select 2+ worktrees and folds them into one
+// primary plan. Rules:
 //
 //  1. Primary selection (highest wins):
 //     a. worktree with a non-empty [pr].url  (branch-with-PR beats everything)
 //     b. worktree without a PR
-//     c. task
 //     Within a tier: newest by plan.mtime wins.
 //
-//  2. Field merge: tasks[] deduped on string, [[issue]] and [[pr]] unioned
-//     on URL. [slack] singleton: primary wins; adopted from src only when
+//  2. Field merge: [[issue]] and [[pr]] unioned on URL, with issue
+//     checklists homed in their stubs. [slack] singleton: primary wins; adopted from src only when
 //     primary's slack URL is empty.
 //
-//  3. Cleanup: task files move to ~/w/t/closed/. Worktrees go through
+//  3. Cleanup: the other worktrees go through
 //     `git worktree remove`; git refuses dirty trees, in which case we
 //     print a warning and leave the worktree on disk for the user to
 //     resolve (the primary is already written, so no data is lost).
-func runMerge(_ *mergeCmd) error {
-	items, err := loadInventory(true, true)
+func runMerge(_ *mergeCmd) (err error) {
+	items, err := loadInventory(true, false)
 	if err != nil {
 		return fmt.Errorf("merge: %w", err)
 	}
@@ -64,6 +64,16 @@ func runMerge(_ *mergeCmd) error {
 		picks = append(picks, byLabel[label])
 	}
 
+	// Lock every pick before the read: the primary is written from these
+	// plans, and the others' fields must not change before they are merged.
+	for _, it := range picks {
+		unlock, lerr := plan.Lock(it.Worktree.Path)
+		if lerr != nil {
+			return fmt.Errorf("merge: %w", lerr)
+		}
+		defer func() { err = errors.Join(err, unlock()) }()
+	}
+
 	// Load every pick's plan once, then pass the cached plans into the tier /
 	// merge helpers so each file is read a single time even if consulted for
 	// tier, mtime, kind-label, and merge-source.
@@ -82,13 +92,21 @@ func runMerge(_ *mergeCmd) error {
 		return fmt.Errorf("merge: cancelled")
 	}
 
-	for _, o := range others {
-		mergePlanFields(&primaryPlan, cache[o.key()])
+	// Issue checklists belong in their stubs, never in the merged plan.
+	if err := homeChecklists(&primaryPlan); err != nil {
+		return fmt.Errorf("merge: %w", err)
 	}
-	if err := writePlan(primaryPlan); err != nil {
+	for _, o := range others {
+		src := cache[o.key()]
+		if err := homeChecklists(&src); err != nil {
+			return fmt.Errorf("merge: %w", err)
+		}
+		mergePlanFields(&primaryPlan, src)
+	}
+	if err := plan.Write(primaryPlan); err != nil {
 		return fmt.Errorf("merge: write primary %s: %w", primaryPlan.Path, err)
 	}
-	pterm.Success.Printfln("primary written: %s", relPath(primaryPlan.Path))
+	pterm.Success.Printfln("primary written: %s", plan.RelPath(primaryPlan.Path))
 
 	for _, o := range others {
 		if err := closeMergedItem(o); err != nil {
@@ -104,7 +122,7 @@ func runMerge(_ *mergeCmd) error {
 // pickMergePrimary chooses the primary per the tier rule and returns
 // (primary, others). Ties within a tier resolve to the newest plan.mtime.
 // Reads the pre-loaded plan cache; no disk IO here.
-func pickMergePrimary(picks []inventoryItem, cache map[string]plan) (inventoryItem, []inventoryItem) {
+func pickMergePrimary(picks []inventoryItem, cache map[string]plan.Plan) (inventoryItem, []inventoryItem) {
 	type scored struct {
 		it    inventoryItem
 		tier  int
@@ -131,9 +149,9 @@ func pickMergePrimary(picks []inventoryItem, cache map[string]plan) (inventoryIt
 }
 
 // itemTier assigns the pick a merge-precedence tier from its already-loaded plan.
-func itemTier(it inventoryItem, p plan) int {
+func itemTier(it inventoryItem, p plan.Plan) int {
 	if it.Worktree != nil {
-		if firstPR(p).URL != "" {
+		if plan.HasPR(p) {
 			return 3
 		}
 		return 2
@@ -142,9 +160,9 @@ func itemTier(it inventoryItem, p plan) int {
 }
 
 // itemMtime returns the plan file mtime (falls back to worktree mtime).
-func itemMtime(it inventoryItem, p plan) time.Time {
-	if !p.mtime.IsZero() {
-		return p.mtime
+func itemMtime(it inventoryItem, p plan.Plan) time.Time {
+	if !p.ModTime.IsZero() {
+		return p.ModTime
 	}
 	if it.Worktree != nil {
 		return it.Worktree.Mtime
@@ -154,10 +172,10 @@ func itemMtime(it inventoryItem, p plan) time.Time {
 
 // loadPlansForPicks reads every pick's plan.toml exactly once. Returns a
 // map keyed on item's file path so tier/mtime/kind lookups are cheap.
-func loadPlansForPicks(picks []inventoryItem) (map[string]plan, error) {
-	out := make(map[string]plan, len(picks))
+func loadPlansForPicks(picks []inventoryItem) (map[string]plan.Plan, error) {
+	out := make(map[string]plan.Plan, len(picks))
 	for _, it := range picks {
-		p, err := readPlan(itemPlanPath(it))
+		p, err := plan.Read(itemPlanPath(it))
 		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", itemPlanPath(it), err)
 		}
@@ -166,41 +184,27 @@ func loadPlansForPicks(picks []inventoryItem) (map[string]plan, error) {
 	return out, nil
 }
 
-// itemPlanPath returns the on-disk plan.toml path for either item kind.
+// itemPlanPath returns the on-disk plan path for either item kind.
 func itemPlanPath(it inventoryItem) string {
-	if it.Task != nil {
-		return it.Task.Path
-	}
 	if it.Worktree != nil {
-		return path.Join(it.Worktree.Path, planFileName)
+		return plan.PathFor(it.Worktree.Path)
 	}
 	return ""
 }
 
-func itemKindLabel(it inventoryItem, cache map[string]plan) string {
+func itemKindLabel(it inventoryItem, cache map[string]plan.Plan) string {
 	if it.Worktree != nil {
-		if firstPR(cache[it.key()]).URL != "" {
+		if plan.HasPR(cache[it.key()]) {
 			return "branch+PR"
 		}
 		return "branch"
 	}
-	return "task"
+	return ""
 }
 
-// mergePlanFields unions dst.Tasks / dst.Issues with src's; fills in PR/Slack
-// on dst only if dst is empty for that block and src has a URL.
-func mergePlanFields(dst *plan, src plan) {
-	// tasks[] — dedupe by exact string match
-	seenTasks := map[string]bool{}
-	for _, t := range dst.Tasks {
-		seenTasks[t] = true
-	}
-	for _, t := range src.Tasks {
-		if !seenTasks[t] {
-			dst.Tasks = append(dst.Tasks, t)
-			seenTasks[t] = true
-		}
-	}
+// mergePlanFields unions dst.Issues and dst.PRs with src's by URL, and
+// adopts src's Slack only when dst has none.
+func mergePlanFields(dst *plan.Plan, src plan.Plan) {
 	// [[issue]] — dedupe by url
 	seenIssues := map[string]bool{}
 	for _, i := range dst.Issues {
@@ -239,21 +243,17 @@ func mergePlanFields(dst *plan, src plan) {
 	}
 }
 
-// closeMergedItem retires a non-primary item after its fields are merged.
-// Tasks go to ~/w/t/closed/. Worktrees get `git worktree remove` (which
+// closeMergedItem retires a non-primary item after its fields are merged:
+// its .work/ is copied to ~/w/.trash, then `git worktree remove` (which
 // refuses dirty trees; the picker showed the user what's included, so no
-// second confirm).
+// second confirm). Its fields already went to the primary.
 func closeMergedItem(it inventoryItem) error {
-	if it.Task != nil {
-		if _, err := moveTask(*it.Task, statusClosed); err != nil {
-			return fmt.Errorf("close task: %w", err)
-		}
-		return nil
-	}
 	if it.Worktree != nil {
-		if err := removeWorktree(*it.Worktree); err != nil {
-			return fmt.Errorf("remove worktree: %w", err)
+		trash, err := removeWithBackup(*it.Worktree)
+		if err != nil {
+			return err
 		}
+		reportPreserved(trash)
 		return nil
 	}
 	return fmt.Errorf("empty inventory item")

@@ -1,0 +1,186 @@
+package main
+
+import (
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/turkosaurus/dotfiles/cmd/work/internal/footersync"
+	"github.com/turkosaurus/dotfiles/cmd/work/internal/gh"
+	"github.com/turkosaurus/dotfiles/cmd/work/internal/plan"
+	"github.com/turkosaurus/dotfiles/cmd/work/internal/plantest"
+)
+
+const (
+	fsIssue = "https://github.com/o/engineering/issues/4400"
+	fsPR    = "https://github.com/o/cloud/pull/12"
+)
+
+// bodies is an in-memory footersync.BodyStore of issue and PR bodies.
+type bodies map[string]string
+
+func (b bodies) Body(url string) (string, error) { return b[url], nil }
+
+func (b bodies) SetBody(url, body string) error {
+	b[url] = body
+	return nil
+}
+
+// noGitHub swaps the issue and PR lookups for fakes that report no linked
+// PRs and fail the test on any PR lookup not listed in prs.
+func noGitHub(t *testing.T, prs map[string]plan.PR) {
+	t.Helper()
+	plantest.Swap(t, &issueLookup, plantest.IssueLookup)
+	plantest.Swap(t, &prLookup, plantest.PRLookup(t, prs))
+	plantest.Swap(t, &openPRsLookup, func() ([]gh.PRRef, error) { return nil, nil })
+}
+
+func TestRefreshIssueKeepsChecklists(t *testing.T) {
+	old := plan.Issue{
+		URL:         "https://github.com/o/engineering/issues/4400",
+		Deliverable: []plan.Deliverable{{Text: "runbook", Done: true}},
+		Deploy:      []plan.Item{{Action: "announce in #ops", Confirmation: "thread posted"}},
+		Project:     plan.IssueProject{URL: "https://github.com/orgs/o/projects/1", Status: "Todo"},
+	}
+	got := refreshIssue(old, plan.Issue{URL: old.URL, Title: "new title", Closed: true})
+	assert.Equal(t, "new title", got.Title)
+	assert.True(t, got.Closed)
+	assert.Equal(t, old.Deliverable, got.Deliverable)
+	assert.Equal(t, old.Deploy, got.Deploy)
+	assert.Equal(t, old.Project, got.Project)
+}
+
+func TestFooterConfirmIgnoresYes(t *testing.T) {
+	saved := confirmYes
+	t.Cleanup(func() { confirmYes = saved })
+	confirmYes = true
+	// Test stdin is not a terminal and carries no "y".
+	assert.False(t, footerSyncer(io.Discard).Confirm("push?"),
+		"footer confirm approved under --yes without an answer")
+}
+
+func TestAutoCloseGate(t *testing.T) {
+	cands := []autoCloseCandidate{
+		{wt: worktree{Path: "/w/a/one"}, reason: "merged"},
+		{wt: worktree{Path: "/w/a/two"}, reason: "closed"},
+	}
+	run := func(terminal bool, fail error) (autoCloseResult, []string) {
+		var removed []string
+		remove := func(wt worktree, reason string) error {
+			removed = append(removed, wt.Path+" "+reason)
+			return fail
+		}
+		return autoCloseWorktrees(cands, func() bool { return terminal }, remove), removed
+	}
+	t.Run("no terminal", func(t *testing.T) {
+		res, removed := run(false, nil)
+		assert.Empty(t, removed)
+		assert.Equal(t, autoCloseResult{held: 2}, res)
+	})
+	t.Run("terminal", func(t *testing.T) {
+		res, removed := run(true, nil)
+		assert.Equal(t, []string{"/w/a/one merged", "/w/a/two closed"}, removed)
+		assert.Equal(t, autoCloseResult{}, res)
+	})
+	t.Run("removal fails", func(t *testing.T) {
+		boom := errors.New("dirty")
+		res, removed := run(true, boom)
+		assert.Len(t, removed, 2, "stopped after a failure")
+		if assert.Len(t, res.failed, 2) {
+			assert.ErrorIs(t, res.failed[0], boom)
+		}
+	})
+}
+
+func TestSyncAllLeavesStubs(t *testing.T) {
+	tempWorkDir(t)
+	noGitHub(t, nil)
+	p, err := plan.NewStub(plan.Issue{URL: "https://github.com/o/lab/issues/7"}, plan.StatusOpen, time.Time{})
+	require.NoError(t, err)
+	p.Slug = "keep-me"
+	require.NoError(t, plan.Write(p))
+	before, err := os.ReadFile(p.Path)
+	require.NoError(t, err)
+	var pushes []footersync.Push
+	require.NoError(t, fetchAll(false, &pushes), "fetchAll")
+	after, err := os.ReadFile(p.Path)
+	require.NoError(t, err, "stub meta gone")
+	assert.Equal(t, string(before), string(after), "stub meta changed")
+	assert.NoDirExists(t, filepath.Join(defaultWorkDir, plan.LegacyTaskDir), "task dir created from stub")
+}
+
+// TestFetchFoldsThenAutoClose checks that the fetch step moves a
+// worktree's issue checklist into its stub, which leaves nothing in the
+// way of auto-closing the merged worktree.
+func TestFetchFoldsThenAutoClose(t *testing.T) {
+	tempWorkDir(t)
+	fixedTrashTime(t)
+	noGitHub(t, nil)
+	wt := removalFixture(t, "done", false)
+	plantest.WriteMeta(t, wt.Path, plan.Plan{Title: "done", Status: plan.StatusClosed,
+		Issues: []plan.Issue{{URL: fsIssue, Deliverable: []plan.Deliverable{{Text: "runbook"}}}},
+		PRs:    []plan.PR{{URL: fsPR, State: "MERGED"}}})
+	saved := removeWorktree
+	t.Cleanup(func() { removeWorktree = saved })
+	removed := 0
+	removeWorktree = func(worktree) error { removed++; return nil }
+
+	s := footerSyncer(io.Discard)
+	s.Store = bodies{fsIssue: ""}
+	_, rep, err := s.Fetch([]string{wt.Path}, nil)
+	require.NoError(t, err, "Fetch")
+	assert.Equal(t, []footersync.Outcome{{Kind: footersync.Folded, URL: fsIssue, Reason: "cloud/done"}},
+		rep.Of(footersync.Folded), "not folded")
+	sd, _ := plan.StubDir(fsIssue)
+	assert.FileExists(t, plan.MetaPath(sd), "stub not created")
+	require.NoError(t, closeMergedWorktree(wt, "merged"), "closeMergedWorktree after fold")
+	assert.Equal(t, 1, removed)
+}
+
+// TestSyncRootPutDuringFetch checks that syncRoot holds no lock while it
+// fetches, and that a put made meanwhile survives its write.
+func TestSyncRootPutDuringFetch(t *testing.T) {
+	tempWorkDir(t)
+	plantest.ShortLock(t)
+	noGitHub(t, map[string]plan.PR{fsPR: {URL: fsPR, Title: "probe", Mergeable: "clean"}})
+	dir := filepath.Join(defaultWorkDir, "cloud", "probe")
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "probe", dir},
+		{"-C", dir, "remote", "add", "origin", "https://github.com/o/cloud"},
+	} {
+		out, err := exec.Command("git", args...).CombinedOutput()
+		require.NoError(t, err, "git %v\n%s", args, out)
+	}
+	plantest.WriteMeta(t, dir, plan.Plan{Title: "probe", Status: plan.StatusOpen})
+
+	saved := prBranchLookup
+	t.Cleanup(func() { prBranchLookup = saved })
+	fetching, release := make(chan struct{}), make(chan struct{})
+	prBranchLookup = func(_, _, _ string) (*gh.BranchPR, error) {
+		close(fetching)
+		<-release
+		return &gh.BranchPR{URL: fsPR, State: "OPEN"}, nil
+	}
+	done := make(chan syncOutcome, 1)
+	go func() { done <- syncRoot(dir, false) }()
+	<-fetching
+	err := plan.Update(plan.MetaPath(dir), func(p *plan.Plan) { p.Title = "renamed" })
+	close(release)
+	require.NoError(t, err, "put during fetch")
+	out := <-done
+	require.NoError(t, out.err, "syncRoot")
+	require.True(t, out.changed, "syncRoot = %+v", out)
+	back, err := plan.Read(plan.MetaPath(dir))
+	require.NoError(t, err)
+	assert.Equal(t, "renamed", back.Title, "put lost")
+	pr := plan.PRByURL(back, fsPR)
+	assert.Equal(t, "probe", pr.Title, "sync not applied")
+	assert.Equal(t, plan.StatusWorking, back.Status, "sync not applied")
+}

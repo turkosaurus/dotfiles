@@ -5,13 +5,27 @@ import (
 	"io"
 	"os"
 	"path"
+	"path/filepath"
 
 	"github.com/pterm/pterm"
+	"github.com/turkosaurus/dotfiles/cmd/work/internal/plan"
 )
 
-// errPrinted signals to main that a subcommand already reported the failure,
-// so main should exit non-zero without re-printing. Its Error() must be empty.
+// errPrinted signals to main that a subcommand already reported the
+// failure, so main should exit 1 without re-printing. Commands that print
+// their own per-item errors (validate, sync, edit) return it to fail the
+// run without a redundant summary line. Its Error() must be empty: main
+// prints any non-empty error, so callers return it unwrapped.
 var errPrinted = errors.New("")
+
+// exitError tells main to exit with code without printing anything.
+// It carries a child process's exit code through to the shell.
+type exitError struct{ code int }
+
+func (e exitError) Error() string { return "" }
+
+// exitWith returns an error that makes main exit with code.
+func exitWith(code int) error { return exitError{code: code} }
 
 // log is the structured debug logger. Default level is Info (debug filtered out);
 // main flips it to Debug when -v is set. All user-facing output stays on the
@@ -24,25 +38,28 @@ var (
 	quietMode       bool   // set from -q/--quiet; suppresses INFO and SUCCESS output
 	verboseMode     bool   // set from -v/--verbose; unlocks noisier reporting (e.g. sprint's ignored-column breakdown)
 	sprintFilterURL string // set from -s/--sprint; only items linked to this project URL survive the picker filter
-	// defaultWorkDir / defaultTaskDir are populated once at startup by
-	// applyPathConfig (called from setupDirs). Values here are the fallback
-	// when config.toml doesn't set path.worktrees / path.tasks.
+	// defaultWorkDir is populated once at startup by applyPathConfig
+	// (called from setupDirs). The value here is the fallback when
+	// config.toml doesn't set path.worktrees.
 	defaultWorkDir = path.Join(os.Getenv("HOME"), "w")
-	defaultTaskDir = path.Join(defaultWorkDir, "t")
 )
 
-// applyPathConfig overrides defaultWorkDir/defaultTaskDir from the loaded
-// config. Called from setupDirs so all path-consuming code sees the
-// user's choices without needing to plumb config through.
+// applyPathConfig overrides defaultWorkDir from the loaded config. Called
+// from setupDirs so all path-consuming code sees the user's choice without
+// needing to plumb config through. It is cleaned so a trailing or doubled
+// slash cannot defeat the prefix checks in listWorktrees and plan.Write.
 func applyPathConfig(c config) {
+	dir := defaultWorkDir
 	if c.Path.Worktrees != "" {
-		defaultWorkDir = c.Path.Worktrees
+		dir = c.Path.Worktrees
 	}
-	if c.Path.Tasks != "" {
-		defaultTaskDir = c.Path.Tasks
-	} else {
-		defaultTaskDir = path.Join(defaultWorkDir, "t")
-	}
+	setWorkDir(filepath.Clean(dir))
+}
+
+// setWorkDir points defaultWorkDir, and plan.WorkDir with it, at dir.
+func setWorkDir(dir string) {
+	defaultWorkDir = dir
+	plan.WorkDir = dir
 }
 
 // setSprintFilter loads the configured sprint project URL and stores it
@@ -70,12 +87,10 @@ func setQuietMode() {
 // project.url matches the configured sprint project URL. Used by
 // applySprintFilter.
 func hasSprintLink(it inventoryItem) bool {
-	var issues []Issue
+	var issues []plan.Issue
 	switch {
-	case it.Task != nil:
-		issues = it.Task.Issues
 	case it.Worktree != nil:
-		p, err := readPlan(path.Join(it.Worktree.Path, planFileName))
+		p, err := plan.Read(plan.PathFor(it.Worktree.Path))
 		if err != nil {
 			return false
 		}
@@ -107,7 +122,7 @@ func applySprintFilter(items []inventoryItem) []inventoryItem {
 // excludeAtStatus drops items whose current status equals target — the
 // "no-op set" filter. Only meaningful for commands with a target status
 // (like `set`/`status`); pass "" to disable.
-func excludeAtStatus(items []inventoryItem, target statusKind) []inventoryItem {
+func excludeAtStatus(items []inventoryItem, target plan.Status) []inventoryItem {
 	if target == "" {
 		return items
 	}
@@ -118,7 +133,7 @@ func excludeAtStatus(items []inventoryItem, target statusKind) []inventoryItem {
 // from excludeAtStatus in that the caller has already decided to filter
 // (no empty-string escape hatch). Used by `set` to hide closed items by
 // default without leaning on filterInventory's status set.
-func excludeStatus(items []inventoryItem, kind statusKind) []inventoryItem {
+func excludeStatus(items []inventoryItem, kind plan.Status) []inventoryItem {
 	out := items[:0]
 	for _, it := range items {
 		if itemStatus(it) != kind {
@@ -138,8 +153,8 @@ func excludeStatus(items []inventoryItem, kind statusKind) []inventoryItem {
 //   - -s inactive                     → just status
 //
 // The union case skips closed sprint items unless the caller's status
-// set already included statusClosed (via `--all` or `-c`).
-func filterInventory(items []inventoryItem, statusSet map[statusKind]bool, statusExplicit bool) []inventoryItem {
+// set already included plan.StatusClosed (via `--all` or `-c`).
+func filterInventory(items []inventoryItem, statusSet map[plan.Status]bool, statusExplicit bool) []inventoryItem {
 	statusFiltered := filterByStatus(items, statusSet)
 	if sprintFilterURL == "" {
 		return statusFiltered
@@ -147,7 +162,7 @@ func filterInventory(items []inventoryItem, statusSet map[statusKind]bool, statu
 	if !statusExplicit {
 		return applySprintFilter(statusFiltered)
 	}
-	includeClosed := statusSet == nil || statusSet[statusClosed]
+	includeClosed := statusSet == nil || statusSet[plan.StatusClosed]
 	seen := make(map[string]bool, len(statusFiltered))
 	for _, it := range statusFiltered {
 		seen[it.key()] = true
@@ -156,7 +171,7 @@ func filterInventory(items []inventoryItem, statusSet map[statusKind]bool, statu
 		if seen[it.key()] {
 			continue
 		}
-		if !includeClosed && itemStatus(it) == statusClosed {
+		if !includeClosed && itemStatus(it) == plan.StatusClosed {
 			continue
 		}
 		if !hasSprintLink(it) {
