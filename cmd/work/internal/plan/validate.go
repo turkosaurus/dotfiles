@@ -5,6 +5,10 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/turkosaurus/dotfiles/cmd/work/internal/tty"
 )
 
 // The footer delimiters bound the block sync owns at the end of an issue
@@ -127,6 +131,9 @@ func Validate(dir string, p Plan) error {
 		if iss.URL == "" {
 			return fmt.Errorf("issue[%d].url is empty", i)
 		}
+		if err := checkURL(iss.URL); err != nil {
+			return fmt.Errorf("issue[%d].url: %w", i, err)
+		}
 		for j, d := range iss.Deliverable {
 			if d.Text == "" {
 				return fmt.Errorf("issue[%d].deliverable[%d].text is empty", i, j)
@@ -145,6 +152,9 @@ func Validate(dir string, p Plan) error {
 	for i, pr := range p.PRs {
 		if pr.URL == "" {
 			return fmt.Errorf("pr[%d].url is empty", i)
+		}
+		if err := checkURL(pr.URL); err != nil {
+			return fmt.Errorf("pr[%d].url: %w", i, err)
 		}
 		if err := validateItems(fmt.Sprintf("pr[%d]", i), pr.Change, pr.Deploy); err != nil {
 			return err
@@ -208,6 +218,17 @@ func validateItems(prefix string, change, deploy []Item) error {
 				}
 			}
 		}
+	}
+	return nil
+}
+
+// checkURL refuses a URL carrying characters that could rewrite the
+// terminal when it is printed. URLs can arrive from agents via meta put,
+// and every printer would otherwise have to remember to escape them.
+func checkURL(u string) error {
+	bad := func(r rune) bool { return unicode.IsSpace(r) || tty.UnsafeRune(r) }
+	if !utf8.ValidString(u) || strings.ContainsFunc(u, bad) {
+		return fmt.Errorf("%q contains whitespace or a control or invisible character", u)
 	}
 	return nil
 }
