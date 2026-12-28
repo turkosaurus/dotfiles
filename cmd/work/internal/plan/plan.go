@@ -90,7 +90,7 @@ func commentHasLocalWork(c Comment) bool {
 // compact drops entries from p's array fields that carry no meaningful
 // data (blank URLs are the tell — they're stubs from seeded plans). Returns
 // a copy — the caller's plan is not mutated. Applied at write time to keep
-// plan.toml files free of `[[issue]] url = ”` clutter.
+// meta.toml files free of `[[issue]] url = ”` clutter.
 func compact(p Plan) Plan {
 	issues := p.Issues[:0:0]
 	for _, i := range p.Issues {

@@ -16,8 +16,8 @@ import (
 
 type statusCmd struct{}
 
-// runStatus prints the current directory's plan.toml. When there is no
-// plan.toml in cwd, falls through to `work ls -wW` — a filtered list of
+// runStatus prints the current directory's .work/meta.toml. When there
+// is none in cwd, falls through to `work ls -wW` — a filtered list of
 // waiting + working items.
 func runStatus(_ *statusCmd) error {
 	cwd, err := os.Getwd()

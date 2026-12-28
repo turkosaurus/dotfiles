@@ -19,7 +19,7 @@ type editCmd struct {
 
 // runEdit has two modes:
 //   - "."   → open the current plan's .work/meta.toml in $EDITOR
-//   - empty → picker over filtered items → open chosen plan.toml
+//   - empty → picker over filtered items → open chosen .work/meta.toml
 //
 // Type/status filters and --all (include closed) apply to picker mode
 // via the embedded filterSpec.
@@ -153,7 +153,7 @@ func reviewEditPath(planPath string) (string, error) {
 	return plan.ReviewPath(planPath), nil
 }
 
-// itemStatus returns the current status of an item (worktree reads plan.toml).
+// itemStatus returns the current status of an item (worktree reads .work/meta.toml).
 func itemStatus(it inventoryItem) plan.Status {
 	if it.Worktree != nil {
 		if p, err := plan.Read(plan.PathFor(it.Worktree.Path)); err == nil {

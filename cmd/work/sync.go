@@ -256,7 +256,7 @@ func applySprintChanges(res sprintFetchResult, out *sprintOutput, actions []spri
 }
 
 // reportWorktreeSync prints a single line describing what happened to one
-// worktree's plan.toml — but only when there's something worth surfacing.
+// worktree's .work/meta.toml — but only when there's something worth surfacing.
 // No-ops go to the debug log so `-v` still shows them; the default view
 // stays focused on real (or would-be) mutations and errors.
 //
@@ -292,7 +292,7 @@ func orNote(note string) string {
 	return note
 }
 
-// handleBrokenPlan prompts [e]dit / [s]kip / [q]uit when plan.toml at
+// handleBrokenPlan prompts [e]dit / [s]kip / [q]uit when the plan at
 // planPath fails to parse. Returns (skip, err): skip=true means the caller
 // should return nil (don't touch this plan); err != nil is a fatal abort.
 func handleBrokenPlan(planPath, displayName string, parseErr error) (bool, error) {
@@ -330,7 +330,7 @@ func handleBrokenPlan(planPath, displayName string, parseErr error) (bool, error
 
 // fetchAll is fetch for every worktree and stub under ~/w.
 func fetchAll(dryRun bool, pushes *[]footersync.Push) error {
-	// Scan every worktree, not just those with an existing plan.toml.
+	// Scan every worktree, not just those with an existing .work/meta.toml.
 	wts, err := listWorktrees()
 	if err != nil {
 		return fmt.Errorf("list worktrees: %w", err)
@@ -340,7 +340,7 @@ func fetchAll(dryRun bool, pushes *[]footersync.Push) error {
 		return nil
 	}
 
-	// Stale dirs (checkout removed; leftover plan.toml or .claude kept
+	// Stale dirs (checkout removed; leftover plan files or .claude kept
 	// the dir alive) can't be seeded or synced — report and skip so one
 	// husk doesn't fail every run.
 	live := wts[:0]
@@ -563,7 +563,7 @@ type syncOutcome struct {
 }
 
 // syncRoot performs the sync for a single worktree root. Caller must ensure
-// plan.toml exists. `changed` reflects whether content would differ so the
+// .work/meta.toml exists. `changed` reflects whether content would differ so the
 // caller can label the line "would update". `autoClose` reports the merged-
 // PR transition; the caller handles the worktree removal and backup.
 //

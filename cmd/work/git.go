@@ -47,7 +47,7 @@ func currentBranch(dir string) (string, error) {
 }
 
 // isGitWorktree reports whether dir is inside a git working tree. Dirs
-// under ~/w whose checkout is gone (leftover plan.toml or .claude kept
+// under ~/w whose checkout is gone (leftover plan files or .claude kept
 // the dir alive) are not, and git operations on them can't succeed.
 func isGitWorktree(dir string) bool {
 	out, err := exec.Command("git", "-C", dir, "rev-parse", "--is-inside-work-tree").Output()

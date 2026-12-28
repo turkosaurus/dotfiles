@@ -255,7 +255,7 @@ func runeLen(s string) int {
 }
 
 // filterByStatus keeps items whose plan.status is in the set. Worktrees
-// without a plan.toml (or with an unparseable one) are treated as status
+// without a .work/meta.toml (or with an unparseable one) are treated as status
 // "open". Run `work validate` to see broken plans explicitly.
 // A nil set means no filter (return everything).
 func filterByStatus(items []inventoryItem, set map[plan.Status]bool) []inventoryItem {

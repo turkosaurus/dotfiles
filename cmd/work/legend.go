@@ -15,8 +15,8 @@ func runLegend(_ *legendCmd) error {
 		{iconStatusWaiting, "status: waiting"},
 		{iconStatusWorking, "status: working"},
 		{iconStatusClosed, "status: closed"},
-		{iconStatusBroken, "status: broken (plan.toml won't parse)"},
-		{iconStatusUnknown, "status: unknown (no plan.toml)"},
+		{iconStatusBroken, "status: broken (.work/meta.toml won't parse)"},
+		{iconStatusUnknown, "status: unknown (no .work/meta.toml)"},
 	}
 	return pterm.DefaultTable.WithHasHeader().WithData(rows).Render()
 }

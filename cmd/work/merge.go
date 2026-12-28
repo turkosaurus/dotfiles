@@ -170,7 +170,7 @@ func itemMtime(it inventoryItem, p plan.Plan) time.Time {
 	return time.Time{}
 }
 
-// loadPlansForPicks reads every pick's plan.toml exactly once. Returns a
+// loadPlansForPicks reads every pick's .work/meta.toml exactly once. Returns a
 // map keyed on item's file path so tier/mtime/kind lookups are cheap.
 func loadPlansForPicks(picks []inventoryItem) (map[string]plan.Plan, error) {
 	out := make(map[string]plan.Plan, len(picks))

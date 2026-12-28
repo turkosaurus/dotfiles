@@ -22,7 +22,7 @@ type brokenPlan struct {
 
 // runValidate has two modes:
 //   - default / "." → validate the current plan
-//   - --all         → walk every plan.toml under ~/w and report errors
+//   - --all         → walk every .work/meta.toml under ~/w and report errors
 func runValidate(c *validateCmd) error {
 	if !c.All {
 		if c.Arg != "" && c.Arg != "." {
@@ -33,7 +33,7 @@ func runValidate(c *validateCmd) error {
 	return validateAll()
 }
 
-// validateCurrent parses the current worktree's plan.toml and reports.
+// validateCurrent parses the current worktree's .work/meta.toml and reports.
 func validateCurrent() error {
 	wt, err := currentWorktree()
 	if err != nil {
