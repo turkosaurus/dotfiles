@@ -39,7 +39,7 @@ navigate_workspace_up = "k"
 navigate_pane_down = "shift+j"
 navigate_pane_up = "shift+k"
 
-# tmux muscle memory: , renames the window, $ renames the session.
+# tmux-like
 rename_tab = "prefix+,"
 rename_workspace = "prefix+$"
 
