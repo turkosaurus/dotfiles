@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+#
+# Toggle a top-drawer Ghostty on sway, standing in for Ghostty's
+# quick terminal. Ghostty's own toggle needs a global-shortcut portal,
+# and xdg-desktop-portal-wlr doesn't provide one.
+#
+# The drawer is its own Ghostty instance with a distinct app_id, kept
+# in the scratchpad. If it isn't running (first use, or its shell
+# exited), launch it; the for_window rule in .config/sway/config
+# floats, sizes and stashes it, and this script shows it next time.
+
+app_id="com.mitchellh.ghostty.quick"
+
+# Height matches quick-terminal-size in .config/ghostty/config.
+show="[app_id=\"$app_id\"] scratchpad show"
+show+=", resize set width 100 ppt height 80 ppt, move position 0 0"
+
+if swaymsg -q "$show" 2>/dev/null; then
+	exit 0
+fi
+
+if ! command -v ghostty &>/dev/null; then
+	swaynag -m "sway-quick-term: ghostty not found" &>/dev/null &
+	exit 1
+fi
+
+# --class sets the Wayland app_id on Linux. The new instance gets
+# focus on launch, so the drawer opens on the first press too.
+exec ghostty --class="$app_id"

@@ -2,9 +2,21 @@
 
 case "$(uname -s)" in
 Linux)
-	# sway is the Wayland i3. swaybar runs i3status for the bar, and
-	# wmenu stands in for dmenu on $mod+d.
-	pkgs=(sway wmenu i3status)
+	# Everything .config/sway/config calls out to:
+	#   wmenu i3status          launcher and bar
+	#   swaylock swayidle       lock and idle blanking
+	#   mako-notifier           notifications
+	#   xdg-desktop-portal-wlr  screen sharing (see sway-portals.conf)
+	#   grim slurp wl-clipboard screenshots to the clipboard
+	#   brightnessctl playerctl brightness and media keys
+	#   jq                      sway-workspace-next-output
+	pkgs=(
+		sway wmenu i3status
+		swaylock swayidle mako-notifier
+		xdg-desktop-portal-wlr xdg-desktop-portal-gtk
+		grim slurp wl-clipboard
+		brightnessctl playerctl jq
+	)
 
 	if (( $(id -u) == 0 )); then
 		sudo=""
@@ -26,6 +38,7 @@ Linux)
 
 	echo "note: log out and pick sway at the login screen"
 	echo "note: caps/esc comes from keyd; run bin/install/keyd"
+	echo "note: run dotsync -lv to link the sway helper scripts"
 	;;
 *)
 	echo "skipping sway: Linux only"
