@@ -13,7 +13,7 @@ Each has a `.work/` directory:
 - `review.toml`: incoming review comments, `[[pr.comment]]`, written by `work sync`.
 - `<job>.sh`, `<job>.log`: jobs (see Jobs).
 
-`plan.md` next to `.work/` is a human scratchpad. `work` never touches it; neither do you unless asked.
+`plan.md` next to `.work/` is the human's private notes: gitignored and never published. `work` never touches it; neither do you unless asked.
 
 ## Checklists
 

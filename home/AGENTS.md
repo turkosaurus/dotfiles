@@ -4,7 +4,9 @@
 
 Before touching plans or jobs, read `work agents`.
 
-Org work is tracked by the `work` CLI under `~/w`: issue stubs, worktrees, and their `.work/` plans and jobs. `work agents` prints the full instructions, kept with the tool so they match its behavior. `plan.md` is a freeform scratchpad that `work` never touches; top of the doc is for humans, bottom is for LLMs.
+Org work is tracked by the `work` CLI under `~/w`: issue stubs, worktrees, and their `.work/` plans and jobs. `work agents` prints the full instructions, kept with the tool so they match its behavior. `plan.md` is each worktree's private notes: gitignored, never read or written by `work`, and never published to GitHub, so it holds context that shouldn't be public. Top of the doc is for humans, bottom is for LLMs; write there only when asked.
+
+Issue and PR descriptions belong to their authors on GitHub. `work sync` owns only the `<!-- work:footer -->` block at the end; never replace a whole description.
 
 ## editing toml (non-plan)
 For other TOML files (e.g. `mise.toml`, config files), use `yq -p toml -o toml -i` — never `sed`, `awk`, or hand-editing when doing bulk changes.
