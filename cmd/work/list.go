@@ -157,12 +157,6 @@ func (it inventoryItem) row() []string {
 	return taskRow(*it.Task)
 }
 
-// label — fallback if someone bypasses formatLabels.
-func (it inventoryItem) label() string {
-	r := it.row()
-	return fmt.Sprintf("%s  %s  %s  %s", r[0], r[1], r[2], r[3])
-}
-
 // formatLabels renders picker labels with the name column padded to the widest
 // value. Layout: [type] [status] [name] [age] — name is the filterable column.
 // Long name columns are truncated with an ellipsis so labels fit within the

@@ -226,7 +226,8 @@ func runSync(args *syncCmd) error {
 // stays focused on real (or would-be) mutations and errors.
 //
 // Shape matches sprint reconcile lines:
-//   {would update|updated} <name> (<detail>)
+//
+//	{would update|updated} <name> (<detail>)
 func reportWorktreeSync(name string, changed bool, note string, err error, dryRun bool) {
 	verb := "updated"
 	if dryRun {
@@ -653,7 +654,7 @@ func syncRoot(root string, dryRun bool) syncOutcome {
 	if err := writePlan(p); err != nil {
 		return syncOutcome{err: fmt.Errorf("write plan: %w", err)}
 	}
-	return syncOutcome{changed: true, note: diffPlans(before, p), autoClose: autoClose}
+	return syncOutcome{changed: true, note: diffPlans(before, p), autoClose: autoClose, closeReason: closeReason}
 }
 
 // diffPlans produces a short human-readable summary of what changed between

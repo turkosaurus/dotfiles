@@ -351,23 +351,3 @@ func fileExists(p string) bool {
 	_, err := os.Stat(p)
 	return err == nil
 }
-
-// containsLine checks whether the file at p contains a line matching the given
-// text after both sides are trimmed. Whole-line match (no substring), so a
-// distinctive sentinel like the shim header won't false-positive.
-func containsLine(p, needle string) (bool, error) {
-	data, err := os.ReadFile(p)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return false, nil
-		}
-		return false, err
-	}
-	needle = strings.TrimSpace(needle)
-	for _, l := range strings.Split(string(data), "\n") {
-		if strings.TrimSpace(l) == needle {
-			return true, nil
-		}
-	}
-	return false, nil
-}
