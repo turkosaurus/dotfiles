@@ -23,9 +23,9 @@ floating_modifier $mod
 # and the no-wrap pane bindings in .tmux.conf.
 focus_wrapping no
 
-# Caps lock stays escape. bin/key sets this through gsettings, which
-# only applies under GNOME; an i3 session has to set xkb directly.
-exec --no-startup-id setxkbmap -option caps:escape
+# Caps and Esc come from keyd (etc/keyd/default.conf), below X.
+# Don't add an xkb caps option here: keyd sends Caps Lock for the Esc
+# key, and caps:escape would turn it back into Esc.
 
 # Launching, killing, and a menu. macOS supplies all three itself, so
 # these have no counterpart in aerospace.toml.
