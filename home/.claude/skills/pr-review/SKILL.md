@@ -111,7 +111,8 @@ Reached when the user says "go" or "implement".
 
 2. For each `[[pr.comment]]` with `status = "pending"`:
    - If the plan calls for a code change, read the file and make
-     the edit. **Never commit or push.**
+     the edit. Committing on the PR branch is fine; **never commit
+     to `main`**, and push only after the user approves.
    - If the plan says "already fixed", verify it still holds — no
      edit needed, just confirm.
    - If the implementation diverged from the plan, refine the
