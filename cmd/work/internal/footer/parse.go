@@ -37,7 +37,7 @@ func Parse(footer string) Parsed {
 	refs := map[at]string{}
 	var cur *section
 	for _, raw := range strings.Split(NormalizeEOL(footer), "\n") {
-		if name, ok := strings.CutPrefix(raw, "### "); ok {
+		if name, ok := strings.CutPrefix(raw, "## "); ok {
 			sec := section{name: strings.TrimSpace(name)}
 			out.sections = append(out.sections, sec)
 			cur = &out.sections[len(out.sections)-1]
@@ -92,7 +92,7 @@ func (pf Parsed) Apply(c Checklist) error {
 				}
 				dl = append(dl, plan.Deliverable{Text: it.text, Done: it.done})
 			}
-		case s.name == sectionChange:
+		case s.name == sectionChanges:
 			change = append(change, importItems(s, jobs)...)
 		case s.name == sectionDeploy:
 			deploy = append(deploy, importItems(s, jobs)...)
@@ -119,7 +119,7 @@ func (pf Parsed) Apply(c Checklist) error {
 func itemJobs(change, deploy []plan.Item) map[string][]string {
 	jobs := map[string][]string{}
 	for _, it := range change {
-		jobs[checkKey(sectionChange, it.Action)] = it.Jobs
+		jobs[checkKey(sectionChanges, it.Action)] = it.Jobs
 	}
 	for _, it := range deploy {
 		jobs[checkKey(sectionDeploy, it.Action)] = it.Jobs

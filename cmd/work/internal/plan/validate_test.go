@@ -36,12 +36,12 @@ func TestCheckItems(t *testing.T) {
 		change, deploy []plan.Item
 		want           string
 	}{
-		"deliverable": {dl: []plan.Deliverable{{Text: "a\nb"}}, want: "Deliverables: "},
+		"deliverable": {dl: []plan.Deliverable{{Text: "a\nb"}}, want: "deliverables: "},
 		"duplicate": {dl: []plan.Deliverable{{Text: "same"}, {Text: "same", Done: true}},
 			want: `"same" listed twice`},
 		"confirmation": {change: []plan.Item{{Action: "ok", Confirmation: "a[^1]"}},
-			want: "Change confirmation: "},
-		"action": {deploy: []plan.Item{{Action: "a" + plan.FooterClose}}, want: "Deploy: "},
+			want: "changes confirmation: "},
+		"action": {deploy: []plan.Item{{Action: "a" + plan.FooterClose}}, want: "deploy: "},
 		"twice":  {deploy: []plan.Item{{Action: "x"}, {Action: "x"}}, want: "listed twice"},
 	}
 	for name, tc := range cases {
@@ -115,7 +115,7 @@ func TestValidate(t *testing.T) {
 			Change: []plan.Item{{Action: "retry", Jobs: []string{"../x"}}}}}},
 			"pr[0].change[0].jobs[0]: invalid job name"},
 		"duplicate change": {stub, plan.Plan{Status: plan.StatusOpen, PRs: []plan.PR{{URL: pr,
-			Change: []plan.Item{{Action: "x"}, {Action: "x"}}}}}, "pr[0]: Change"},
+			Change: []plan.Item{{Action: "x"}, {Action: "x"}}}}}, "pr[0]: changes"},
 		"comment status": {stub, plan.Plan{Status: plan.StatusOpen, PRs: []plan.PR{{URL: pr,
 			Comments: []plan.Comment{{Status: plan.StatusWorking}}}}}, "pr[0].comment[0].status"},
 	}

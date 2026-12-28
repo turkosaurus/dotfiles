@@ -73,16 +73,16 @@ func TestSyncFootersRewritesLegacyFooter(t *testing.T) {
 	// A footer as older versions rendered it: a job line under one item
 	// and a job script under another.
 	legacyFooter := footerOpen + `
-### Change
+## changes
 - [x] retry
   job: ` + "`work exec retry-test`" + `
 
-### Deploy
+## deploy
 - [ ] apply[^work-1]
 
   ` + "```sh" + `
   # staging-apply
-  ### not a section
+  ## not a section
   - [ ] not an item
 
   echo apply
@@ -156,7 +156,7 @@ func TestFooterPassImportRefused(t *testing.T) {
 	plantest.WorkDir(t)
 	noGitHub(t, nil)
 	dir, p := plantest.Stub(t, fsIssue)
-	remote := footerOpen + "\n### Notes\n- [ ] x\n" + footerClose
+	remote := footerOpen + "\n## Notes\n- [ ] x\n" + footerClose
 	store := newFakeStore(map[string]string{fsIssue: remote})
 	rep, err := syncFooters(dir, &p, store, true, yes)
 	require.NoError(t, err)

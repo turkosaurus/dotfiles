@@ -24,7 +24,7 @@ func TestParseFooterRoundTrip(t *testing.T) {
 	pr.Deploy[0].Done = true
 	parsed := Parse(renderPR(pr, []string{"#4400"}))
 	want := []section{
-		{sectionChange, []item{{text: pr.Change[0].Action, confirm: pr.Change[0].Confirmation}}},
+		{sectionChanges, []item{{text: pr.Change[0].Action, confirm: pr.Change[0].Confirmation}}},
 		{sectionDeploy, []item{{text: pr.Deploy[0].Action, confirm: pr.Deploy[0].Confirmation,
 			done: true}}},
 	}
@@ -69,16 +69,16 @@ func TestParseLegacyFooter(t *testing.T) {
 	// A footer as older versions rendered it: a job line under one item
 	// and a job script under another.
 	legacy := delimOpen + `
-### Change
+## changes
 - [x] retry
   job: ` + "`work exec retry-test`" + `
 
-### Deploy
+## deploy
 - [ ] apply[^work-1]
 
   ` + "```sh" + `
   # staging-apply
-  ### not a section
+  ## not a section
   - [ ] not an item
 
   echo apply
@@ -89,7 +89,7 @@ func TestParseLegacyFooter(t *testing.T) {
 ` + delimClose
 	parsed := Parse(legacy)
 	want := []section{
-		{sectionChange, []item{{text: "retry", done: true}}},
+		{sectionChanges, []item{{text: "retry", done: true}}},
 		{sectionDeploy, []item{{text: "apply", confirm: "health is green"},
 			{text: "announce"}}},
 	}
@@ -105,10 +105,10 @@ func TestParseFooterApplyRefuses(t *testing.T) {
 	deliv := Parse(renderIssue(plan.Issue{Deliverable: []plan.Deliverable{{Text: "a"}}}))
 	assert.Error(t, deliv.Apply(PRChecklist(&plan.PR{})),
 		"a Deliverables section imported into a PR")
-	odd := Parse(delimOpen + "\n### Notes\n- [ ] x\n" + delimClose)
+	odd := Parse(delimOpen + "\n## Notes\n- [ ] x\n" + delimClose)
 	assert.Error(t, odd.Apply(IssueChecklist(&plan.Issue{})),
 		"an unknown section imported")
-	dup := Parse(delimOpen + "\n### Change\n- [ ] x\n- [x] x\n" + delimClose)
+	dup := Parse(delimOpen + "\n## changes\n- [ ] x\n- [x] x\n" + delimClose)
 	assert.Error(t, dup.Apply(IssueChecklist(&plan.Issue{})),
 		"a duplicate item imported")
 }
