@@ -143,7 +143,7 @@ func fetchOne(dryRun bool, pushes *[]footersync.Push) error {
 	case res.err != nil:
 		wtSpinner.Fail(fmt.Sprintf("error %s: %v", wt, res.err))
 	case !res.changed:
-		wtSpinner.Info(fmt.Sprintf("%s: PR details fetched (no-op)", wt))
+		wtSpinner.Info(fmt.Sprintf("%s up to date", wt))
 	case dryRun:
 		// Proposed change → INFO. The verb already carries the tense.
 		wtSpinner.Info(fmt.Sprintf("%s %s (%s)", verb, wt, orNote(res.note)))
