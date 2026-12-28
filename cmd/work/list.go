@@ -492,13 +492,13 @@ func issueNumTag(p plan.Plan) string {
 	return ""
 }
 
-// worktreeTitle returns PR prIndex's title as "[#N] title", or the plan
+// worktreeTitle returns PR prIndex's title as "#N title", or the plan
 // title when the row is not for a PR or that PR has no title.
 func worktreeTitle(p plan.Plan, prIndex int) string {
 	if prIndex >= 0 && prIndex < len(p.PRs) && p.PRs[prIndex].Title != "" {
 		pr := p.PRs[prIndex]
 		if _, _, n, err := gh.ParseURL(pr.URL); err == nil {
-			return fmt.Sprintf("[#%d] %s", n, pr.Title)
+			return fmt.Sprintf("#%d %s", n, pr.Title)
 		}
 		return pr.Title
 	}
