@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # migrate.sh converts legacy plan.toml files to the .work/ layout.
 #
-# Usage: migrate.sh [-n] [WORKDIR]
+# Usage: migrate.sh [-n] [-o REPO/BRANCH] [WORKDIR]
 #
 #   -n       dry run: convert and validate in a temp dir, print what
 #            would change, and touch nothing under WORKDIR.
+#   -o       only migrate WORKDIR/REPO/BRANCH; error when it isn't there.
 #   WORKDIR  the root holding <repo>/<branch> worktrees (default ~/w).
 #
 # For every WORKDIR/<repo>/<branch>/plan.toml with no .work/meta.toml:
@@ -32,7 +33,7 @@
 # checklists from worktrees into each issue's stub.
 
 usage() {
-  echo "usage: $(basename "$0") [-n] [WORKDIR]" >&2
+  echo "usage: $(basename "$0") [-n] [-o REPO/BRANCH] [WORKDIR]" >&2
 }
 
 die() {
@@ -41,9 +42,11 @@ die() {
 }
 
 dry=0
-while getopts ":nh" opt; do
+only=""
+while getopts ":no:h" opt; do
   case $opt in
     n) dry=1 ;;
+    o) only=${OPTARG%/} ;;
     h)
       usage
       exit 0
@@ -312,9 +315,14 @@ migrated=0
 skipped=0
 failed=()
 kept=()
+found=0
 for dir in "$workdir"/*/*/; do
   dir=${dir%/}
   rel=${dir#"$workdir/"}
+  if [[ -n $only && $rel != "$only" ]]; then
+    continue
+  fi
+  found=1
   legacy=$dir/plan.toml
   if [[ $rel == t/* ]]; then
     continue
@@ -396,6 +404,9 @@ for dir in "$workdir"/*/*/; do
   echo "$srel: migrated"
   migrated=$((migrated + 1))
 done
+if [[ -n $only ]] && ((!found)); then
+  die "no worktree $(safe "$only") under $(safe "$workdir")"
+fi
 
 legacy_tasks=0
 if [[ -d $workdir/t ]]; then
