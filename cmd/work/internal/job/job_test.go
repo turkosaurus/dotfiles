@@ -424,3 +424,34 @@ func TestRunColorsTerminalNotLog(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, out.String(), "unset", "color forced without a terminal")
 }
+
+// TestExecPagesTallScript checks that a listing too tall for the
+// terminal goes to the pager, and a short one prints inline.
+func TestExecPagesTallScript(t *testing.T) {
+	src := shebangLine + strings.Repeat("echo hi\n", 9)
+	dir := jobDir(t, src)
+	var paged []byte
+	pager := func(b []byte) error { paged = b; return nil }
+
+	var out, errOut bytes.Buffer
+	con := Console{In: strings.NewReader(""), Out: &out, Err: &errOut, Height: 6, Page: pager}
+	_, err := Exec(dir, "j", true, con)
+	require.NoError(t, err)
+	assert.Contains(t, string(paged), "10  echo hi", "listing not paged")
+	assert.Empty(t, out.String(), "tall listing printed inline too")
+	assert.Contains(t, errOut.String(), "j: 10 lines, reviewed in the pager")
+
+	paged = nil
+	out.Reset()
+	con.Height = 40
+	_, err = Exec(dir, "j", true, con)
+	require.NoError(t, err)
+	assert.Nil(t, paged, "short listing paged")
+	assert.Contains(t, out.String(), "10  echo hi")
+
+	out.Reset()
+	con.Height, con.Page = 6, nil
+	_, err = Exec(dir, "j", true, con)
+	require.NoError(t, err)
+	assert.Contains(t, out.String(), "10  echo hi", "no pager: want inline")
+}

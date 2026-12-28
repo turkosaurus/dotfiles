@@ -27,6 +27,10 @@ type Console struct {
 	Out, Err io.Writer
 	TTY      bool // in is a terminal a human answers on
 	Color    bool // highlight the script and color the job's output on out
+	// Height is the terminal's height in rows, 0 when unknown. A script
+	// listing too tall for it goes to Page, when set, instead of Out.
+	Height int
+	Page   func(listing []byte) error
 }
 
 // List creates workDir and returns the names of the jobs in it.
@@ -96,7 +100,7 @@ func Exec(dir, job string, dryRun bool, con Console) (int, error) {
 	if _, err := con.Err.Write(s.findings); err != nil {
 		return 0, fmt.Errorf("writing shellcheck output: %w", err)
 	}
-	if err := show(s.src, con.Out, con.Color); err != nil {
+	if err := show(s.src, job, con); err != nil {
 		return 0, fmt.Errorf("showing %s: %w", s.path, err)
 	}
 	if dryRun {
@@ -333,13 +337,38 @@ func lint(script string, src []byte) ([]byte, error) {
 
 // show writes src to out with line numbers, highlighted as bash
 // when color is set. Line numbers are never colored.
-func show(src []byte, out io.Writer, color bool) error {
+func show(src []byte, job string, con Console) error {
+	text, n, err := listing(src, con.Color)
+	if err != nil {
+		return err
+	}
+	if !paged(n, con) {
+		_, err := con.Out.Write(text)
+		return err
+	}
+	if err := con.Page(text); err != nil {
+		return fmt.Errorf("paging: %w", err)
+	}
+	pterm.Info.WithWriter(con.Err).Printfln("%s: %d lines, reviewed in the pager", job, n)
+	return nil
+}
+
+// paged reports whether an n-line listing goes to the pager: there is
+// one, and the listing would push the prompt below it off the screen.
+func paged(n int, con Console) bool {
+	const prompt = 2 // the Run? line and its answer
+	return con.Page != nil && con.Height > 0 && n+prompt > con.Height
+}
+
+// listing numbers src's lines, highlighting them when color is set, and
+// returns the text with its line count.
+func listing(src []byte, color bool) ([]byte, int, error) {
 	text := strings.TrimSuffix(string(src), "\n")
 	reset := ""
 	if color {
 		var buf strings.Builder
 		if err := quick.Highlight(&buf, text, "bash", "terminal256", "monokai"); err != nil {
-			return fmt.Errorf("highlighting: %w", err)
+			return nil, 0, fmt.Errorf("highlighting: %w", err)
 		}
 		text, reset = buf.String(), "\x1b[0m"
 	}
@@ -349,8 +378,7 @@ func show(src []byte, out io.Writer, color bool) error {
 	for i, l := range lines {
 		fmt.Fprintf(&buf, "%s%*d  %s\n", reset, width, i+1, l)
 	}
-	_, err := out.Write(buf.Bytes())
-	return err
+	return buf.Bytes(), len(lines), nil
 }
 
 // askConsent prompts on out and reads the answer from in. Anything

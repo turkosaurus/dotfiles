@@ -64,3 +64,20 @@ func TestExecListsWithoutTerminal(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "newer\nolder\n", string(out))
 }
+
+func TestPageUsesPagerAndLess(t *testing.T) {
+	got := filepath.Join(t.TempDir(), "got")
+	t.Setenv("PAGER", `{ printf '%s|' "$LESS"; cat; } > `+got)
+	t.Setenv("LESS", "") // restores the real value afterwards
+	require.NoError(t, os.Unsetenv("LESS"))
+	require.NoError(t, page([]byte("listing\n")))
+	b, err := os.ReadFile(got)
+	require.NoError(t, err)
+	assert.Equal(t, "FRX|listing\n", string(b), "default LESS")
+
+	t.Setenv("LESS", "R")
+	require.NoError(t, page([]byte("listing\n")))
+	b, err = os.ReadFile(got)
+	require.NoError(t, err)
+	assert.Equal(t, "R|listing\n", string(b), "user LESS kept")
+}
