@@ -7,6 +7,7 @@ import (
 	"path"
 	"path/filepath"
 
+	"atomicgo.dev/cursor"
 	"github.com/pterm/pterm"
 	"github.com/turkosaurus/dotfiles/cmd/work/internal/plan"
 )
@@ -190,8 +191,8 @@ func init() {
 	pterm.Error.Prefix.Text = "ERROR"
 	pterm.Success.Prefix.Text = " OK  "
 
-	// Route all pterm output to stderr so stdout is reserved for cd-target
-	// paths that the shell wrapper consumes.
+	// Route all pterm output to stderr, so stdout carries only data:
+	// tables, plans, receipts, and command lines meant to be piped.
 	pterm.Debug.Writer = os.Stderr
 	pterm.Info.Writer = os.Stderr
 	pterm.Warning.Writer = os.Stderr
@@ -199,4 +200,8 @@ func init() {
 	pterm.Success.Writer = os.Stderr
 	pterm.DefaultSpinner.Writer = os.Stderr
 	pterm.DefaultProgressbar.Writer = os.Stderr
+	// The multi printer ignores its writer and always draws to stdout, so
+	// sync uses it only when stdout is a terminal (see live). Spinners hide
+	// and show the cursor through this package-level target.
+	cursor.SetTarget(os.Stderr)
 }

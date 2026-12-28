@@ -3,6 +3,7 @@ module github.com/turkosaurus/dotfiles/cmd/work
 go 1.25.0
 
 require (
+	atomicgo.dev/cursor v0.2.0
 	atomicgo.dev/keyboard v0.2.9
 	github.com/alecthomas/chroma/v2 v2.27.0
 	github.com/alexflint/go-arg v1.6.1
@@ -14,7 +15,6 @@ require (
 )
 
 require (
-	atomicgo.dev/cursor v0.2.0 // indirect
 	atomicgo.dev/schedule v0.1.0 // indirect
 	github.com/alexflint/go-scalar v1.2.0 // indirect
 	github.com/aymanbagabas/go-osc52/v2 v2.0.1 // indirect
