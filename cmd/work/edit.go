@@ -140,7 +140,8 @@ func editPlan(planPath string, review bool) (err error) {
 		return errPrinted
 	}
 	for _, err := range homeWarnings(planPath) {
-		fmt.Fprintln(os.Stderr, tty.Escape(fmt.Sprintf("warning: %v (work sync folds it there)", err)))
+		pterm.Warning.WithWriter(os.Stderr).Println(
+			tty.Escape(fmt.Sprintf("%v (work sync folds it there)", err)))
 	}
 	return nil
 }

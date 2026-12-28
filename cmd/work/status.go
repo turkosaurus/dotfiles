@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/pterm/pterm"
 	"github.com/turkosaurus/dotfiles/cmd/work/internal/footer"
 	"github.com/turkosaurus/dotfiles/cmd/work/internal/footersync"
 	"github.com/turkosaurus/dotfiles/cmd/work/internal/plan"
@@ -98,7 +99,7 @@ func printReady(w io.Writer, urls []string) {
 	}
 	fmt.Fprintln(w)
 	for _, u := range urls {
-		fmt.Fprintf(w, "ready to close: %s\n", u)
+		pterm.Info.WithWriter(w).Println("ready to close: " + u)
 	}
 }
 
