@@ -186,7 +186,7 @@ func fetchOne(dryRun bool, pushes *[]footersync.Push) error {
 	}
 
 	// Auto-close the worktree when its PR reached a terminal state.
-	// Skipped in dry-run so `-d` is genuinely read-only. Done before
+	// Skipped in dry-run so `-n` is genuinely read-only. Done before
 	// planSprint so trackedPlans sees a consistent view.
 	if res.autoClose && !dryRun {
 		printAutoClose(os.Stdout, autoCloseWorktrees(os.Stdout,
