@@ -210,6 +210,7 @@ func Issue(rawURL string) (plan.Issue, []PRRef, error) {
 				Title                          string
 				URL                            string
 				Closed                         bool
+				StateReason                    string
 				ClosedByPullRequestsReferences struct {
 					Nodes []struct {
 						Number  int
@@ -242,7 +243,17 @@ func Issue(rawURL string) (plan.Issue, []PRRef, error) {
 		Title:  i.Title,
 		URL:    i.URL,
 		Closed: i.Closed,
+		Reason: closeReason(i.Closed, i.StateReason),
 	}, linked, nil
+}
+
+// closeReason lowercases GitHub's stateReason for a closed issue. An open
+// issue has none, even when GitHub reports REOPENED.
+func closeReason(closed bool, stateReason string) string {
+	if !closed {
+		return ""
+	}
+	return strings.ToLower(stateReason)
 }
 
 // PR fetches the PR at rawURL, its unresolved review comments, and the

@@ -840,6 +840,7 @@ func refreshIssue(old, fresh plan.Issue) plan.Issue {
 		old.URL = fresh.URL
 	}
 	old.Closed = fresh.Closed
+	old.Reason = fresh.Reason
 	return old
 }
 

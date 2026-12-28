@@ -74,65 +74,20 @@ type listCmd struct {
 	filterSpec
 }
 
-// Nerd-font icons — octicons for the type + status glyphs. All in the
-// U+F400–F533 octicon range that your git-branch icon lives in, so if that
-// renders, these should too.
+// Nerd-font icons for the type and state columns. Run `work legend`
+// to see them in color.
 const (
-	iconWorktree = ""      // U+F418 nf-oct-git_branch
-	iconStub     = "\uf24a" // nf-fa-sticky_note_o: issue stub, not started
+	iconWorktree = "\uf418" // nf-oct-git_branch
+	iconStub     = "\uf4e7" // nf-oct-issue_draft: issue stub, not started
 
-	iconStatusOpen    = "" // nf-fa-circle_o (empty circle)
-	iconStatusWaiting = "" // nf-fa-clock_o — waiting
-	iconStatusWorking = "" // nf-oct-issue_opened (small dot in circle) — working
-	iconStatusClosed  = "" // nf-fa-check_circle_o (check in circle) — closed
-	iconStatusBroken  = "" // nf-fa-times_circle_o (X in circle)
-	iconStatusUnknown = "" // nf-fa-question_circle
+	iconStatusOpen    = "\uf4aa" // nf-oct-circle
+	iconStatusWaiting = "\uf28c" // nf-fa-pause_circle_o
+	iconStatusWorking = "\uf01d" // nf-fa-play_circle_o
+	iconStatusDone    = "\uf419" // nf-oct-git_merge: merged or completed
+	iconStatusDropped = "\uf4dc" // nf-oct-git_pull_request_closed
+	iconStatusBroken  = "\uf421" // nf-oct-alert
+	iconStatusUnknown = "\uf420" // nf-oct-question
 )
-
-// typeStyle colors the type-icon column: cyan for worktrees (they map
-// to git branches), magenta for stubs (issues without a branch).
-func typeStyle(it inventoryItem) *pterm.Style {
-	if it.Worktree != nil && it.Worktree.Stub {
-		return pterm.NewStyle(pterm.FgMagenta)
-	}
-	return pterm.NewStyle(pterm.FgCyan)
-}
-
-// dueStyle colors the due-date cell by urgency. Returns nil when the
-// due date is missing or comfortably far out, so the caller can fall
-// back to the row's status color.
-//
-//	overdue (past)       → red bold
-//	due today / tomorrow → yellow
-//	≥ 2 days out         → nil (caller's default)
-func dueStyle(due time.Time) *pterm.Style {
-	if due.IsZero() {
-		return nil
-	}
-	d := time.Until(due)
-	if d < 0 {
-		return pterm.NewStyle(pterm.FgRed, pterm.Bold)
-	}
-	if d < 48*time.Hour {
-		return pterm.NewStyle(pterm.FgYellow)
-	}
-	return nil
-}
-
-// statusIcon maps a plan.Status to a nerd-font glyph. Unknown → · placeholder.
-func statusIcon(s plan.Status) string {
-	switch s {
-	case plan.StatusOpen:
-		return iconStatusOpen
-	case plan.StatusWaiting:
-		return iconStatusWaiting
-	case plan.StatusWorking:
-		return iconStatusWorking
-	case plan.StatusClosed:
-		return iconStatusClosed
-	}
-	return iconStatusUnknown
-}
 
 // inventoryItem is a picker/list entry: a worktree or an issue stub
 // (Worktree.Stub). PRIndex selects which [[pr]] a worktree row shows; -1
@@ -392,12 +347,29 @@ func runList(c *listCmd) error {
 	}
 	truncateTableNames(rows)
 	// Color cells after truncation so runeLen sees plain runes. Per
-	// column: type = typeStyle, status/name = row's status color, due
-	// = dueStyle (urgency) or status color if not urgent.
+	// column: type = typeStyle, status/name = row's state color, due
+	// = dueStyle (urgency) or state color if not urgent.
 	for i, it := range items {
 		colorRow(rows[i+1], it)
 	}
 	return pterm.DefaultTable.WithHasHeader().WithData(rows).Render()
+}
+
+// itemState reads its plan for coloring: broken when unreadable,
+// unknown when missing.
+func itemState(it inventoryItem) state {
+	if it.Worktree == nil {
+		return stateUnknown
+	}
+	pp := plan.PathFor(it.Worktree.Path)
+	if _, err := os.Stat(pp); err != nil {
+		return stateUnknown
+	}
+	p, err := plan.Read(pp)
+	if err != nil {
+		return stateBroken
+	}
+	return planState(p)
 }
 
 // colorRow applies per-cell coloring to a 4-column row in place. Cell
@@ -406,7 +378,7 @@ func colorRow(r []string, it inventoryItem) {
 	if len(r) < 4 {
 		return
 	}
-	status := statusStyle(itemStatus(it))
+	status := stateStyle(itemState(it))
 	r[0] = typeStyle(it).Sprint(r[0])
 	r[1] = status.Sprint(r[1])
 	r[2] = status.Sprint(r[2])
@@ -469,7 +441,7 @@ func worktreeRow(wt worktree, prIndex int) []string {
 	pp := plan.PathFor(wt.Path)
 	if _, err := os.Stat(pp); err == nil {
 		if p, err := plan.Read(pp); err == nil {
-			status = statusIcon(p.Status)
+			status = stateIcon(planState(p))
 			due = p.Due
 			if wt.Stub {
 				name = joinName(name, p.Slug, stubIssueTitle(p, wt.Branch))

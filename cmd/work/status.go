@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/pterm/pterm"
 	"github.com/turkosaurus/dotfiles/cmd/work/internal/footer"
 	"github.com/turkosaurus/dotfiles/cmd/work/internal/footersync"
 	"github.com/turkosaurus/dotfiles/cmd/work/internal/plan"
@@ -103,24 +102,6 @@ func printReady(w io.Writer, urls []string) {
 	}
 }
 
-// statusStyle maps a plan status to its display color.
-//
-//	open    → white
-//	working → green
-//	waiting → yellow
-//	closed  → red
-func statusStyle(s plan.Status) *pterm.Style {
-	switch s {
-	case plan.StatusWorking:
-		return pterm.NewStyle(pterm.FgGreen)
-	case plan.StatusWaiting:
-		return pterm.NewStyle(pterm.FgYellow)
-	case plan.StatusClosed:
-		return pterm.NewStyle(pterm.FgRed)
-	}
-	return pterm.NewStyle(pterm.FgWhite)
-}
-
 // printPlanStatus renders p, already escaped, to w: a status-colored
 // title line, then issue/PR sections with per-item colors and
 // URLs on their own uncolored lines so they can be copied. Checklists
@@ -128,18 +109,18 @@ func statusStyle(s plan.Status) *pterm.Style {
 // issue listed in stubs is labelled with its stub, where its checklist
 // lives.
 func printPlanStatus(w io.Writer, p plan.Plan, stubs map[string]string) {
-	st := statusStyle(p.Status)
+	ps := planState(p)
 	title := p.Title
 	if title == "" {
 		title = "(untitled)"
 	}
-	fmt.Fprintln(w, st.Sprintf("%s %s", statusIcon(p.Status), title))
+	fmt.Fprintln(w, stateStyle(ps).Sprintf("%s %s", stateIcon(ps), title))
 
 	if len(p.Issues) > 0 {
 		fmt.Fprintln(w)
 		for _, iss := range p.Issues {
 			label := issueStatusLabel(iss)
-			fmt.Fprintln(w, statusStyle(issueStatusKind(iss)).Sprintf("%s (%s)", iss.Title, label))
+			fmt.Fprintln(w, issueStyle(iss).Sprintf("%s (%s)", iss.Title, label))
 			fmt.Fprintln(w, iss.URL)
 			if label, ok := stubs[iss.URL]; ok {
 				fmt.Fprintf(w, "  (stub %s)\n", label)
@@ -163,7 +144,7 @@ func printPlanStatus(w io.Writer, p plan.Plan, stubs map[string]string) {
 			if label == "" {
 				label = pr.State
 			}
-			fmt.Fprintln(w, statusStyle(prStatusKind(pr)).Sprintf("%s (%s)", pr.Title, label))
+			fmt.Fprintln(w, prStyle(pr).Sprintf("%s (%s)", pr.Title, label))
 			fmt.Fprintln(w, pr.URL)
 			printItems(w, pr.Change)
 			printItems(w, pr.Deploy)
@@ -239,41 +220,4 @@ func issueStatusLabel(iss plan.Issue) string {
 		return "closed"
 	}
 	return "open"
-}
-
-// issueStatusKind maps an issue's project column (or closed flag) to
-// one of our four plan statuses for coloring. Project columns are
-// free-form on GitHub, so we match on common labels case-insensitively.
-func issueStatusKind(iss plan.Issue) plan.Status {
-	if iss.Closed {
-		return plan.StatusClosed
-	}
-	switch strings.ToLower(iss.Project.Status) {
-	case "in progress", "in review", "working":
-		return plan.StatusWorking
-	case "waiting", "blocked", "on hold":
-		return plan.StatusWaiting
-	case "done", "closed":
-		return plan.StatusClosed
-	}
-	return plan.StatusOpen
-}
-
-// prStatusKind maps a PR's mergeable/state to one of our four
-// plan statuses for coloring. mergeable wins when set; state is the
-// fallback (MERGED/CLOSED → closed, else open).
-func prStatusKind(pr plan.PR) plan.Status {
-	switch strings.ToLower(pr.Mergeable) {
-	case "clean", "mergeable":
-		return plan.StatusWorking
-	case "conflicting", "dirty":
-		return plan.StatusWaiting
-	case "draft":
-		return plan.StatusOpen
-	}
-	switch strings.ToUpper(pr.State) {
-	case "MERGED", "CLOSED":
-		return plan.StatusClosed
-	}
-	return plan.StatusOpen
 }

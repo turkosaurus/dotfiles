@@ -163,6 +163,9 @@ type Issue struct {
 	Title  string `toml:"title" json:"title"`
 	URL    string `toml:"url" json:"url"`
 	Closed bool   `toml:"closed" json:"closed"`
+	// Reason is GitHub's stateReason for a closed issue, lowercased:
+	// "completed", "not_planned" or "duplicate". Empty when open or unknown.
+	Reason string `toml:"reason,omitempty" json:"reason,omitempty"`
 	// Project records which board this issue was pulled from and its column
 	// at the time of sync. Populated by sprint sync so future runs can
 	// detect column moves without re-fetching the full board.

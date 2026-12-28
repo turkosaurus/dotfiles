@@ -13,6 +13,7 @@ type ProjectItem struct {
 	Title     string             `json:"title"`
 	Status    string             `json:"status"`
 	Closed    bool               `json:"closed"` // GitHub issue/PR state, not project column
+	Reason    string             `json:"reason"` // closed issues: see plan.Issue.Reason
 	Assignees []string           `json:"assignees"`
 	Content   ProjectItemContent `json:"content"`
 	// SprintEnd is the last day of the item's iteration on the Sprint
@@ -69,7 +70,8 @@ func iterationEnd(startDate string, duration int) time.Time {
 type searchNode struct {
 	URL          string
 	Title        string
-	Closed       bool // true if the issue/PR is closed on GitHub
+	Closed       bool   // true if the issue/PR is closed on GitHub
+	StateReason  string // issues only: COMPLETED, NOT_PLANNED, DUPLICATE
 	Assignees    struct{ Nodes []struct{ Login string } }
 	ProjectItems struct {
 		Nodes []struct {
@@ -158,6 +160,7 @@ func SprintItems(owner string, num int, assignees []string, onFirstReply func())
 					Title:     n.Title,
 					Status:    status,
 					Closed:    n.Closed,
+					Reason:    closeReason(n.Closed, n.StateReason),
 					Assignees: logins,
 					Content:   ProjectItemContent{URL: n.URL, Title: n.Title},
 					SprintEnd: sprintEnd,

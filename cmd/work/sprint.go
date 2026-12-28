@@ -177,7 +177,13 @@ func planSprint(r sprintFetchResult, dryRun bool) (sprintOutput, []sprintAction,
 			// each re-reads its plan under the lock and reapplies its own
 			// change rather than writing back this snapshot.
 			path, url, projURL, col := p.Path, it.Content.URL, c.Sprint.ProjectURL, it.Status
-			stamp := func(q *plan.Plan) { updateIssueProject(q, url, projURL, col) }
+			closed, reason := it.Closed, it.Reason
+			stamp := func(q *plan.Plan) {
+				updateIssueProject(q, url, projURL, col)
+				if closed {
+					markIssueClosed(q, url, reason)
+				}
+			}
 			// The iteration this item now sits in on the board. If the
 			// item was rolled into a new sprint since the plan was created,
 			// refresh due so it tracks the current iteration end instead
@@ -424,6 +430,17 @@ func updateIssueProject(p *plan.Plan, url, projectURL, status string) {
 		if p.Issues[i].URL == url {
 			p.Issues[i].Project.URL = projectURL
 			p.Issues[i].Project.Status = status
+			return
+		}
+	}
+}
+
+// markIssueClosed records that the issue at url closed, and why.
+func markIssueClosed(p *plan.Plan, url, reason string) {
+	for i := range p.Issues {
+		if p.Issues[i].URL == url {
+			p.Issues[i].Closed = true
+			p.Issues[i].Reason = reason
 			return
 		}
 	}
