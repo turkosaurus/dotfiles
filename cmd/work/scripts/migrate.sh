@@ -18,6 +18,11 @@
 #   3. copy plan.toml byte-for-byte to .work/plan.toml.bak,
 #   4. copy the staged files into .work/ and check them again in place,
 #   5. only then remove plan.toml.
+# plan.toml is read once into a private snapshot; steps 1 and 3 use the
+# snapshot, and step 5 runs only if plan.toml still matches it.
+# A worktree whose dir, .work, plan.toml or .work/meta.toml is a symlink,
+# or whose .work/ already holds review.toml or plan.toml.bak, fails before
+# anything is written.
 # Any failure undoes steps 3-4 for that worktree and leaves plan.toml
 # untouched. Tasks in a plan with no issue or PR are reported and kept
 # only in the backup. Legacy task files under WORKDIR/t are left alone.
@@ -85,6 +90,18 @@ stage=$tmp/w
 if ! mkdir -p "$stage" "$tmp/xdg"; then
   die "cannot create $stage"
 fi
+
+# safe prints $1 as a JSON string body: control characters and non-ASCII
+# show as visible escapes, so plan data cannot drive the terminal.
+safe() {
+  local s
+  if ! s=$(printf %s "$1" | jq -Rsa .); then
+    printf '%q' "$1"
+    return
+  fi
+  s=${s#\"}
+  printf %s "${s%\"}"
+}
 
 # writecfg writes a work config whose worktree root is $2, so the binary
 # looks only at that tree.
@@ -172,7 +189,7 @@ verify() {
   fi
   if [[ "$(jq -S "$norm" <<<"$got")" != "$(jq -S "$norm" "$want")" ]]; then
     reason="read back differs from conversion"
-    diff <(jq -S "$norm" "$want") <(jq -S "$norm" <<<"$got") |
+    diff <(jq -Sa "$norm" "$want") <(jq -Sa "$norm" <<<"$got") |
       head -20 >&2
     return 1
   fi
@@ -182,8 +199,8 @@ verify() {
   fi
 }
 
-# stage converts $1 (a plan.toml) into $stage/<rel>/.work and verifies
-# it there. It leaves the converted wrapper JSON at $tmp/<rel>.json.
+# stage converts $1 (a plan.toml snapshot) into $stage/<rel>/.work and
+# verifies it there. It leaves the converted wrapper JSON at $tmp/<rel>.json.
 stage_one() {
   local legacy=$1 rel=$2 s=$stage/$2 out=$tmp/$2
   if ! mkdir -p "$s/.work" "$(dirname "$out")"; then
@@ -222,21 +239,38 @@ stage_one() {
   verify "$tmp/stage.toml" "$s" "$out.plan.json"
 }
 
-# undo removes what install wrote in $1/.work, and .work itself when
-# install created it.
+# undo removes the files install wrote (listed in wrote), and $1/.work
+# itself when install created it.
 undo() {
   local w=$1/.work
-  rm -f "$w/meta.toml" "$w/review.toml" "$w/plan.toml.bak"
+  if ((${#wrote[@]} > 0)); then
+    rm -f "${wrote[@]}"
+  fi
   if ((made)); then
     rmdir "$w" 2>/dev/null
   fi
 }
 
-# install backs up dir's plan.toml, copies the staged files in, checks
-# them in place, and only then removes plan.toml.
+# put copies $1 to the new file $2, refusing to replace anything there,
+# and records $2 in wrote.
+put() {
+  if ! (set -C && cat "$1" >"$2") 2>/dev/null; then
+    return 1
+  fi
+  wrote+=("$2")
+}
+
+# install backs up the snapshot of dir's plan.toml, copies the staged
+# files in, checks them in place, and only then removes plan.toml, if it
+# still matches the snapshot.
 install_one() {
-  local dir=$1 rel=$2 w=$1/.work s=$stage/$2/.work f
+  local dir=$1 rel=$2 snap=$3 w=$1/.work s=$stage/$2/.work f
   made=0
+  wrote=()
+  if [[ -L $w ]]; then
+    reason=".work is a symlink"
+    return 1
+  fi
   if ! [[ -d $w ]]; then
     if ! mkdir "$w"; then
       reason="cannot create .work/"
@@ -244,14 +278,15 @@ install_one() {
     fi
     made=1
   fi
-  if ! cp -p "$dir/plan.toml" "$w/plan.toml.bak" ||
-    ! cmp -s "$dir/plan.toml" "$w/plan.toml.bak"; then
+  if ! put "$snap" "$w/plan.toml.bak" ||
+    ! cmp -s "$snap" "$w/plan.toml.bak" ||
+    ! touch -r "$snap" "$w/plan.toml.bak"; then
     reason="backup failed"
     undo "$dir"
     return 1
   fi
   for f in meta.toml review.toml; do
-    if [[ -f $s/$f ]] && ! cp "$s/$f" "$w/$f"; then
+    if [[ -f $s/$f ]] && ! put "$s/$f" "$w/$f"; then
       reason="cannot write .work/$f"
       undo "$dir"
       return 1
@@ -259,6 +294,11 @@ install_one() {
   done
   if ! verify "$tmp/real.toml" "$dir" "$tmp/$rel.plan.json"; then
     reason="in place: $reason"
+    undo "$dir"
+    return 1
+  fi
+  if [[ -L $dir/plan.toml ]] || ! cmp -s "$snap" "$dir/plan.toml"; then
+    reason="plan.toml changed during migration"
     undo "$dir"
     return 1
   fi
@@ -279,51 +319,81 @@ for dir in "$workdir"/*/*/; do
   if [[ $rel == t/* ]]; then
     continue
   fi
-  if [[ -e $dir/.work/meta.toml ]]; then
-    echo "$rel: already has .work/meta.toml; skipped"
+  srel=$(safe "$rel")
+  w=$dir/.work
+  reason=""
+  if [[ -L $dir || -L ${dir%/*} ]]; then
+    reason="worktree or repo dir is a symlink"
+  elif [[ -L $w ]]; then
+    reason=".work is a symlink"
+  elif [[ -L $w/meta.toml ]]; then
+    reason=".work/meta.toml is a symlink"
+  elif [[ -f $w/meta.toml ]]; then
+    echo "$srel: already has .work/meta.toml; skipped"
     skipped=$((skipped + 1))
     continue
-  fi
-  if ! [[ -f $legacy ]]; then
+  elif [[ -e $w/meta.toml ]]; then
+    reason=".work/meta.toml is not a regular file"
+  elif ! [[ -e $legacy || -L $legacy ]]; then
     continue
+  elif [[ -L $legacy ]]; then
+    reason="plan.toml is a symlink"
+  elif ! [[ -f $legacy ]]; then
+    reason="plan.toml is not a regular file"
+  else
+    for f in review.toml plan.toml.bak; do
+      if [[ -e $w/$f || -L $w/$f ]]; then
+        reason=".work/$f already exists but .work/meta.toml does not"
+        break
+      fi
+    done
   fi
-  if [[ -e $dir/.work/review.toml || -e $dir/.work/plan.toml.bak ]]; then
-    failed+=("$rel: .work/ has review.toml or plan.toml.bak but no meta.toml")
-    echo "$rel: FAILED: leftover .work/ files"
+  if [[ -n $reason ]]; then
+    failed+=("$srel: $reason")
+    echo "$srel: FAILED: $reason; nothing written"
     continue
   fi
 
-  reason=""
-  if ! stage_one "$legacy" "$rel"; then
-    failed+=("$rel: $reason")
-    echo "$rel: FAILED: $reason"
+  # Read plan.toml once; everything after works from this snapshot.
+  snap=$tmp/$rel.snap
+  if ! mkdir -p "$(dirname "$snap")" ||
+    ! cp -p "$legacy" "$snap" 2>/dev/null; then
+    failed+=("$srel: cannot read plan.toml")
+    echo "$srel: FAILED: cannot read plan.toml"
+    continue
+  fi
+
+  if ! stage_one "$snap" "$rel"; then
+    reason=$(safe "$reason")
+    failed+=("$srel: $reason")
+    echo "$srel: FAILED: $reason"
     continue
   fi
 
   wrap=$tmp/$rel.json
   n=$(jq '.texts | length' "$wrap")
-  dest=$(jq -r '.dest' "$wrap")
   if ((n > 0)); then
-    if [[ -z $dest ]]; then
-      echo "$rel: $n task(s) with no issue or PR; kept only in .work/plan.toml.bak"
-      kept+=("$rel: $n task(s)")
+    if jq -e '.dest == ""' "$wrap" >/dev/null; then
+      echo "$srel: $n task(s) with no issue or PR; kept only in .work/plan.toml.bak"
+      kept+=("$srel: $n task(s)")
     else
-      echo "$rel: $n task(s) -> $dest"
+      echo "$srel: $n task(s) -> $(jq -a '.dest' "$wrap")"
     fi
-    jq -r '.texts[] | "    " + .' "$wrap"
+    jq -a '.texts[]' "$wrap" | sed 's/^/    /'
   fi
 
   if ((dry)); then
-    echo "$rel: would migrate"
+    echo "$srel: would migrate"
     migrated=$((migrated + 1))
     continue
   fi
-  if ! install_one "$dir" "$rel"; then
-    failed+=("$rel: $reason")
-    echo "$rel: FAILED: $reason; plan.toml left as it was"
+  if ! install_one "$dir" "$rel" "$snap"; then
+    reason=$(safe "$reason")
+    failed+=("$srel: $reason")
+    echo "$srel: FAILED: $reason; plan.toml left as it was"
     continue
   fi
-  echo "$rel: migrated"
+  echo "$srel: migrated"
   migrated=$((migrated + 1))
 done
 
