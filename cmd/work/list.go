@@ -116,7 +116,7 @@ func (it inventoryItem) row() []string {
 		r[2] = tty.Escape(r[2])
 		return r
 	}
-	return []string{"", iconStatusUnknown, "", "?"}
+	return []string{"", iconStatusUnknown, "", noDue}
 }
 
 // formatLabels renders picker labels with the name column padded to the widest
@@ -446,7 +446,11 @@ func worktreeRow(wt worktree, prIndex int) []string {
 			if wt.Stub {
 				name = joinName(name, p.Slug, stubIssueTitle(p, wt.Branch))
 			} else {
-				name = joinName(name, issueNumTag(p), worktreeTitle(p, prIndex))
+				title := worktreeTitle(p, prIndex)
+				if title == wt.Branch {
+					title = "" // a seeded plan is titled after its branch
+				}
+				name = joinName(name, issueNumTag(p), title)
 			}
 		} else {
 			status = iconStatusBroken
@@ -488,11 +492,15 @@ func issueNumTag(p plan.Plan) string {
 	return ""
 }
 
-// worktreeTitle returns PR prIndex's title, or the plan title when the
-// row is not for a PR or that PR has no title.
+// worktreeTitle returns PR prIndex's title as "[#N] title", or the plan
+// title when the row is not for a PR or that PR has no title.
 func worktreeTitle(p plan.Plan, prIndex int) string {
 	if prIndex >= 0 && prIndex < len(p.PRs) && p.PRs[prIndex].Title != "" {
-		return p.PRs[prIndex].Title
+		pr := p.PRs[prIndex]
+		if _, _, n, err := gh.ParseURL(pr.URL); err == nil {
+			return fmt.Sprintf("[#%d] %s", n, pr.Title)
+		}
+		return pr.Title
 	}
 	return p.Title
 }

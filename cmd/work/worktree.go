@@ -147,12 +147,15 @@ func pickWorktree() (worktree, error) {
 	return *it.Worktree, nil
 }
 
+// noDue fills the due column of a plan with no due date.
+const noDue = "\u2014" // em dash
+
 // dueOffset renders a signed duration relative to now: "-30m", "+2h",
 // "-1d", "+5d". Negative = overdue, positive = future. Zero time
-// returns "?". Same magnitude thresholds as timeAgo (m/h/d/w/mo).
+// returns noDue. Same magnitude thresholds as timeAgo (m/h/d/w/mo).
 func dueOffset(due time.Time) string {
 	if due.IsZero() {
-		return "?"
+		return noDue
 	}
 	d := time.Until(due)
 	sign := "+"
