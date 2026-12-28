@@ -108,8 +108,13 @@ func fetchOne(dryRun bool, pushes *[]footersync.Push) error {
 		return runSprintOnly(dryRun)
 	}
 
-	created, err := ensurePlanFile(wt.Path, wt.Branch)
 	planPath := plan.PathFor(wt.Path)
+	if _, err := os.Stat(planPath); dryRun && os.IsNotExist(err) &&
+		!plan.IsUnmigrated(wt.Path) {
+		pterm.Info.Printfln("would seed .work/meta.toml in %s", wt)
+		return runSprintOnly(dryRun)
+	}
+	created, err := ensurePlanFile(wt.Path, wt.Branch)
 	switch {
 	case err != nil:
 		return fmt.Errorf("sync: %w", err)
@@ -408,12 +413,23 @@ func fetchAll(dryRun bool, pushes *[]footersync.Push) error {
 		}
 	}
 
+	// A dry run reports the plans it would seed and leaves those worktrees
+	// out of the fetch, since there is no plan to refresh.
+	unseeded := map[string]bool{}
 	for _, wt := range missing {
+		if dryRun {
+			pterm.Info.Printfln("would seed .work/meta.toml in %s", wt)
+			unseeded[wt.Path] = true
+			continue
+		}
 		if err := seedPlan(wt.Path, wt.Branch); err != nil {
 			pterm.Warning.Printfln("seed %s: %v", wt, err)
 			continue
 		}
-		pterm.Info.Printfln("seeded .work/meta.toml in %s", wt)
+		pterm.Success.Printfln("seeded .work/meta.toml in %s", wt)
+	}
+	if len(unseeded) > 0 {
+		wts = slices.DeleteFunc(wts, func(wt worktree) bool { return unseeded[wt.Path] })
 	}
 
 	// Two-bar layout via MultiPrinter so the worktree fetch and the sprint
