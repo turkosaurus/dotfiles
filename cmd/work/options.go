@@ -190,8 +190,8 @@ func init() {
 	pterm.Error.Prefix.Text = "ERROR"
 	pterm.Success.Prefix.Text = " OK  "
 
-	// Route all pterm output to stderr so stdout is reserved for cd-target
-	// paths that the shell wrapper consumes.
+	// Route all pterm output to stderr so stdout stays free for pipes and
+	// for `work init`, whose output the shell evals.
 	pterm.Debug.Writer = os.Stderr
 	pterm.Info.Writer = os.Stderr
 	pterm.Warning.Writer = os.Stderr

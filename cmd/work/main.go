@@ -27,7 +27,8 @@ type args struct {
 	Clean    *cleanCmd    `arg:"subcommand:clean" help:"remove worktrees with merged/closed PRs"`
 	Rm       *rmCmd       `arg:"subcommand:rm" help:"remove a worktree"`
 	Sync     *syncCmd     `arg:"subcommand:sync" help:"refresh plans from github, then offer pending footer updates ([y/N], terminal only)"`
-	Install  *installCmd  `arg:"subcommand:install" help:"install the shim into your shellrc"`
+	Install  *installCmd  `arg:"subcommand:install" help:"build the work binary from source"`
+	Init     *initCmd     `arg:"subcommand:init" help:"print the cd-aware shell function: eval \"$(work init zsh)\""`
 	Legend   *legendCmd   `arg:"subcommand:legend" help:"print the icon legend"`
 	Validate *validateCmd `arg:"subcommand:validate" help:"parse .work/meta.toml and review.toml (-a for every plan)"`
 	Config   *configCmd   `arg:"subcommand:config" help:"open ~/.config/work/config.toml in $EDITOR"`
@@ -215,6 +216,15 @@ func main() {
 		setSprintFilter()
 	}
 	log.Debug("verbose mode enabled")
+
+	// init runs from rc files at shell startup: no config, no prompts.
+	if a.Init != nil {
+		if err := runInit(a.Init); err != nil {
+			pterm.Error.Println(err) // stderr; the shell evals stdout
+			os.Exit(1)
+		}
+		return
+	}
 
 	if err := setupDirs(); err != nil {
 		pterm.Error.Println(err)

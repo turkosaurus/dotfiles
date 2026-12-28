@@ -1,11 +1,11 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"strings"
 
 	"github.com/pterm/pterm"
@@ -13,9 +13,7 @@ import (
 )
 
 type installCmd struct {
-	Print    bool   `arg:"--print" help:"print shim to stdout; no build, no rc edit"`
-	ShimOnly bool   `arg:"--shim-only" help:"refresh rc shim only; skip build"`
-	From     string `arg:"--from" help:"source dir to build from (persisted for reuse)"`
+	From string `arg:"--from" help:"source dir to build from (persisted for reuse)"`
 }
 
 // resolveBinaryTarget returns the path where `go install` would write the
@@ -41,160 +39,94 @@ func sourcePathFile() string {
 	return path.Join(xdgConfigDir("work"), "source-path")
 }
 
-// shellFuncHeader is the sentinel line used to detect a pre-existing install.
-// Kept out of the template so a template edit doesn't silently change it.
-const shellFuncHeader = "# work - git worktree wrapper with cd support"
-
-// shellBinaryMarker is a stable "key: value" comment right below the shim
-// header — readShimTarget parses this to recover the previously-installed
-// binary path across re-installs. Kept separate from the shell body so
-// changes to the function shape don't break detection.
-const shellBinaryMarker = "# work-binary: "
-
-// shellFuncTemplate renders the shim with the resolved binary path baked in.
-// The tool writes its next cd-target to $HOME/w/.next; stdout stays free for
-// pipes and grep. The shim clears .next before the run (so a crash from a
-// previous invocation doesn't leak into this one), then cd's iff .next was
-// written with a valid directory.
-const shellFuncTemplate = shellFuncHeader + `
-` + shellBinaryMarker + `%[1]s
-work() {
-  local next="$HOME/w/.next"
-  rm -f "$next"
-  %[1]q "$@"
-  local rc=$?
-  if [[ -s "$next" ]]; then
-    local target
-    target=$(cat "$next")
-    rm -f "$next"
-    [[ -d "$target" ]] && cd "$target"
-  fi
-  return $rc
-}
-`
-
-func renderShim(binaryPath string) string {
-	return fmt.Sprintf(shellFuncTemplate, portablePath(binaryPath))
-}
-
-// portablePath rewrites a home-relative absolute path to use "$HOME" so
-// the rendered shim is portable across users (and doesn't leak the
-// current username into the rc file). readShimTarget's os.ExpandEnv
-// call restores $HOME at read time. Paths outside $HOME pass through.
-func portablePath(p string) string {
-	home := os.Getenv("HOME")
-	rel, ok := plan.Subpath(home, p)
-	if !ok || rel == "." {
-		return p
-	}
-	return path.Join("$HOME", rel)
-}
-
-// runInstall performs (in order):
-//  1. optional binary build → <target>/work  (unless --shim-only)
-//  2. shim install/refresh into the user's rc  (unless --print)
+// runInstall builds the binary from source into the install target.
+// It never edits rc files; cd support comes from `work init <shell>`.
 //
-// Target-path precedence: existing shim path (if present) → `go env GOBIN` →
-// `go env GOPATH/bin` → $HOME/go/bin. Honoring an existing shim keeps a
-// re-install idempotent even when GOBIN has since diverged.
+// Target-path precedence: the running binary (so a rebuild replaces it in
+// place) → `go env GOBIN` → `go env GOPATH/bin` → $HOME/go/bin.
 //
-// --print short-circuits everything and dumps the shim to stdout.
+// If the rc still holds the block old installs wrote, it prints how to
+// replace that block with the `work init` line.
 func runInstall(c *installCmd) error {
-	shell := path.Base(os.Getenv("SHELL"))
-	rc := shellRC(shell)
-
-	target := ""
-	if rc != "" {
-		target = readShimTarget(rc)
-	}
-	if target == "" {
-		target = resolveBinaryTarget()
-	}
-	shim := renderShim(target)
-
-	if c.Print {
-		fmt.Print(shim)
-		return nil
-	}
-
-	if !c.ShimOnly {
-		src, err := resolveSource(c.From)
-		if err != nil {
-			return fmt.Errorf("install: %w", err)
-		}
-		if err := buildBinary(src, target); err != nil {
-			return fmt.Errorf("install: build: %w", err)
-		}
-		if err := persistSource(src); err != nil {
-			pterm.Warning.Printfln("could not persist source path: %v", err)
-		}
-		pterm.Success.Printfln("built %s from %s", target, src)
-	}
-
-	if rc == "" {
-		return fmt.Errorf("unsupported shell %q; run `work install --print` and paste the output into your rc", shell)
-	}
-
-	written, err := writeShim(rc, shim)
+	target := installTarget()
+	src, err := resolveSource(c.From)
 	if err != nil {
 		return fmt.Errorf("install: %w", err)
 	}
-	switch written {
-	case shimUnchanged:
-		pterm.Success.Printfln("shim in %s already current", rc)
-	case shimReplaced:
-		pterm.Success.Printfln("shim in %s updated", rc)
-		pterm.Info.Printfln("reload with: source %s", rc)
-	case shimAppended:
-		pterm.Success.Printfln("shim appended to %s", rc)
-		pterm.Info.Printfln("reload with: source %s", rc)
+	if err := buildBinary(src, target); err != nil {
+		return fmt.Errorf("install: build: %w", err)
+	}
+	if err := persistSource(src); err != nil {
+		pterm.Warning.Printfln("could not persist source path: %v", err)
+	}
+	pterm.Success.Printfln("built %s from %s", target, src)
+
+	shell := path.Base(os.Getenv("SHELL"))
+	for _, line := range shimAdvice(shell, shellRC(shell)) {
+		pterm.Info.Println(line)
 	}
 	return nil
 }
 
-// shim block replacement outcomes for reporting.
-type shimResult int
-
-const (
-	shimUnchanged shimResult = iota
-	shimReplaced
-	shimAppended
-)
-
-// writeShim ensures rc contains exactly the given shim block. If a block
-// starting with shellFuncHeader is already present, it is replaced (bytes
-// from the header line through the terminating `}` line). Otherwise the
-// block is appended.
-func writeShim(rc, shim string) (shimResult, error) {
-	data, err := os.ReadFile(rc)
-	if err != nil && !os.IsNotExist(err) {
-		return 0, fmt.Errorf("read %s: %w", rc, err)
-	}
-	existing := string(data)
-	start, end, found := findShimBlock(existing)
-	if !found {
-		f, err := os.OpenFile(rc, os.O_APPEND|os.O_CREATE|os.O_WRONLY, plan.FileMode)
-		if err != nil {
-			return 0, fmt.Errorf("open %s: %w", rc, err)
+// installTarget returns where install writes the binary: the running
+// executable when it is an installed `work`, else Go's install target.
+// A `go run` binary lives in a temp dir and is skipped.
+func installTarget() string {
+	exe, err := os.Executable()
+	if err == nil {
+		if p, err := filepath.EvalSymlinks(exe); err == nil {
+			exe = p
 		}
-		_, werr := fmt.Fprintf(f, "\n%s", shim)
-		if err := errors.Join(werr, f.Close()); err != nil {
-			return 0, fmt.Errorf("write %s: %w", rc, err)
+		_, inTmp := plan.Subpath(os.TempDir(), exe)
+		if path.Base(exe) == "work" && !inTmp {
+			return exe
 		}
-		return shimAppended, nil
 	}
-	if existing[start:end] == shim {
-		return shimUnchanged, nil
-	}
-	newContent := existing[:start] + shim + existing[end:]
-	if err := os.WriteFile(rc, []byte(newContent), plan.FileMode); err != nil {
-		return 0, fmt.Errorf("write %s: %w", rc, err)
-	}
-	return shimReplaced, nil
+	return resolveBinaryTarget()
 }
 
-// findShimBlock locates the shim block bounded by shellFuncHeader and the
-// next `}` line. Returns byte offsets and whether it was found.
+// shellFuncHeader is the first line of the block old `work install` runs
+// wrote into rc files. findShimBlock looks for it so install can tell the
+// user to swap the block for the `work init` line.
+const shellFuncHeader = "# work - git worktree wrapper with cd support"
+
+// initLine is the rc line that loads the shell function for shell.
+func initLine(shell string) string {
+	return fmt.Sprintf(`eval "$(work init %s)"`, shell)
+}
+
+// shimAdvice returns the lines install prints about cd support for shell,
+// whose rc file is rc ("" when unknown). An old install block in rc gets
+// replacement instructions; an rc that already loads `work init` gets none.
+func shimAdvice(shell, rc string) []string {
+	if !initShells[shell] || rc == "" {
+		return []string{
+			"for cd support, add to your rc: " + initLine("zsh") +
+				" (or bash)",
+		}
+	}
+	data, err := os.ReadFile(rc)
+	if err != nil && !os.IsNotExist(err) {
+		return []string{fmt.Sprintf("could not read %s: %v", rc, err)}
+	}
+	if _, _, found := findShimBlock(string(data)); found {
+		return []string{
+			fmt.Sprintf("%s has the old work() block (from %q to its "+
+				"closing '}');", rc, shellFuncHeader),
+			"replace that block with: " + initLine(shell),
+		}
+	}
+	if strings.Contains(string(data), "work init") {
+		return nil
+	}
+	return []string{
+		fmt.Sprintf("for cd support, add to %s: %s", rc, initLine(shell)),
+	}
+}
+
+// findShimBlock locates the block old installs wrote into rc files:
+// from shellFuncHeader to the next `}` line.
+// Returns byte offsets and whether it was found.
 func findShimBlock(rc string) (start, end int, found bool) {
 	i := strings.Index(rc, shellFuncHeader)
 	if i < 0 {
@@ -211,28 +143,6 @@ func findShimBlock(rc string) (start, end int, found bool) {
 		return 0, 0, false
 	}
 	return i, i + closeIdx + len("\n}\n"), true
-}
-
-// readShimTarget extracts the binary path from an existing shim block in
-// rc. The path is read from the `# work-binary: <path>` marker line
-// (stable across shell body edits). Returns "" if no shim is present or
-// the marker is missing.
-func readShimTarget(rc string) string {
-	data, err := os.ReadFile(rc)
-	if err != nil {
-		return ""
-	}
-	s, e, ok := findShimBlock(string(data))
-	if !ok {
-		return ""
-	}
-	block := string(data)[s:e]
-	for _, line := range strings.Split(block, "\n") {
-		if v, ok := strings.CutPrefix(strings.TrimSpace(line), shellBinaryMarker); ok {
-			return os.ExpandEnv(strings.TrimSpace(v))
-		}
-	}
-	return ""
 }
 
 // resolveSource decides which module directory to build from, in priority
