@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+#
+# Move the focused workspace to the next active output, wrapping.
+# Sway's `move workspace to output` takes a name or a direction but
+# has no `next`, which AeroSpace's
+# `move-workspace-to-monitor --wrap-around next` needs.
+
+if ! outputs="$(swaymsg -t get_outputs)"; then
+	echo "error: swaymsg get_outputs failed" >&2
+	exit 1
+fi
+
+next="$(jq -r '
+	[.[] | select(.active)]
+	| (map(.focused) | index(true)) as $i
+	| if length < 2 then empty else .[($i + 1) % length].name end
+' <<<"$outputs")"
+
+# One output: nothing to move to.
+[[ -z "$next" ]] && exit 0
+
+if ! swaymsg -q "move workspace to output \"$next\""; then
+	echo "error: failed to move workspace to $next" >&2
+	exit 1
+fi

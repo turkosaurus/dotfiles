@@ -1,57 +1,167 @@
-# sway — the Wayland half of the tiling setup.
+# sway — the Linux half of the tiling setup.
 # https://man.archlinux.org/man/sway.5
 #
-# Wayland port of .config/i3/config, binding for binding. Same letters,
-# same jobs, same layer boundaries (see the i3 config for the table).
-# Caps/Esc is handled by keyd (etc/keyd/default.conf), not here, so
-# this file has no keyboard-layout lines.
+# Mirrors .config/aerospace/aerospace.toml binding for binding: same
+# mod key, same letters, same jobs. Mod is hyper (ctrl+alt+super),
+# which keyd puts on caps lock held; caps tapped is still escape.
+# See etc/keyd/default.conf. Hyper excludes shift, so shift stays free
+# as the "move" qualifier, as it does in AeroSpace.
+#
+# Keeps the layer boundaries clean:
+#   hyper+hjkl  sway  focus window
+#   alt+arrows  tmux  focus pane
+#   C-Space     tmux  everything else
 
-set $mod Mod4
+# Ubuntu's snippets export the session env to systemd and D-Bus.
+# Portals (screen sharing, file pickers) need that to find sway.
+include /etc/sway/config.d/*
+
+set $mod Mod4+Mod1+Control
+
+# TokyoNight Night, matching .config/ghostty/config.
+set $bg     #1a1b26
+set $bg_alt #24283b
+set $fg     #c0caf5
+set $dim    #565f89
+set $blue   #7aa2f7
+set $red    #f7768e
+
+set $menu wmenu-run -f "RobotoMono Nerd Font 11" -N $bg -n $fg -S $blue -s $bg
+set $lock swaylock -f -c 1a1b26
 
 font pango:RobotoMono Nerd Font 10
 
-# Drag floating windows with the mod held, i3's usual default.
-floating_modifier $mod
+# ---- Look -------------------------------------------------------------
+
+# AeroSpace draws no title bars or borders. A thin border is kept so
+# the focused window is findable; smart hides it with one window.
+default_border          pixel 2
+default_floating_border pixel 2
+hide_edge_borders       --i3 smart
+
+gaps inner 4
+gaps outer 0
+
+#                       border  bg      text  indicator child_border
+client.focused          $blue   $blue   $bg   $blue     $blue
+client.focused_inactive $bg_alt $bg_alt $fg   $bg_alt   $bg_alt
+client.unfocused        $bg     $bg     $dim  $bg       $bg
+client.urgent           $red    $red    $bg   $red      $red
+
+output * bg $bg solid_color
+
+# ---- Behavior ---------------------------------------------------------
+
+# AeroSpace's default-root-container-orientation = 'auto'.
+default_orientation auto
 
 # Stopping at the edge matches AeroSpace's default boundaries-action
 # and the no-wrap pane bindings in .tmux.conf.
 focus_wrapping no
 
-# Launching, killing, and a menu. macOS supplies all three itself, so
-# these have no counterpart in aerospace.toml. wmenu is the Wayland
-# stand-in for dmenu.
-bindsym $mod+Return exec ghostty
-bindsym $mod+d      exec wmenu-run
+focus_follows_mouse no
+
+# AeroSpace's on-focused-monitor-changed = 'move-mouse
+# monitor-lazy-center'. Sway's version warps to the output center.
+mouse_warping output
+
+# Drag floating windows with super held. floating_modifier takes one
+# modifier, and hyper includes super, so caps-drag works too.
+floating_modifier Mod4 normal
+
+# ---- Input ------------------------------------------------------------
+
+# Trackpad behaves like the mac's: tap to click, natural scrolling,
+# and no stray clicks while typing.
+input type:touchpad {
+    tap              enabled
+    natural_scroll   enabled
+    dwt              enabled
+    middle_emulation enabled
+}
+
+# ---- Displays ---------------------------------------------------------
+
+# AeroSpace's workspace-to-monitor-force-assignment. Sway takes the
+# first listed output that is connected. 1-2 prefer any external
+# and fall back to the laptop; 3-5 stay on the laptop.
+# `swaymsg -t get_outputs` lists names.
+set $laptop eDP-1
+set $external DP-1 DP-2 DP-3 DP-4 HDMI-A-1
+
+workspace 1 output $external $laptop
+workspace 2 output $external $laptop
+workspace 3 output $laptop
+workspace 4 output $laptop
+workspace 5 output $laptop
+
+# Closing the lid with an external attached keeps working on the
+# external, like clamshell mode. --reload re-applies it on config
+# reload, so a reload with the lid shut doesn't wake the panel.
+bindswitch --reload --locked lid:on  output $laptop disable
+bindswitch --reload --locked lid:off output $laptop enable
+
+# ---- Launch, kill, menu -----------------------------------------------
+
+# macOS supplies these itself, so they have no counterpart in
+# aerospace.toml. Hyper+space sits where Spotlight's cmd+space is.
+bindsym $mod+Return  exec ghostty
+bindsym $mod+space   exec $menu
+bindsym $mod+d       exec $menu
 bindsym $mod+Shift+q kill
 
-gaps inner 8
-gaps outer 8
+# Ghostty's quick terminal, on the same key as the mac's global
+# bind. Ghostty can't register it on sway, so sway owns it instead.
+bindsym Control+grave exec sway-quick-term
 
-# Layout. i3 has tabbed and stacking where AeroSpace has accordion,
-# so $mod+comma toggles between them instead.
+for_window [app_id="com.mitchellh.ghostty.quick"] {
+    floating enable
+    sticky enable
+    border none
+    move scratchpad
+    scratchpad show
+    resize set width 100 ppt height 80 ppt
+    move position 0 0
+}
+
+# Lock on hyper+q, the mac's ctrl+cmd+q.
+bindsym $mod+q exec $lock
+
+bindsym $mod+Shift+e exec swaynag -t warning \
+    -m 'Exit sway? This ends the session.' \
+    -B 'Exit' 'swaymsg exit'
+
+# ---- Layout -----------------------------------------------------------
+
+# i3 has tabbed and stacking where AeroSpace has accordion, so comma
+# toggles between them instead.
 bindsym $mod+slash fullscreen disable; layout toggle split
 bindsym $mod+comma layout toggle tabbed stacking
 bindsym $mod+f     fullscreen toggle
 
-# Focus.
+# ---- Focus and move ---------------------------------------------------
+
 bindsym $mod+h focus left
 bindsym $mod+j focus down
 bindsym $mod+k focus up
 bindsym $mod+l focus right
 
-# Move.
 bindsym $mod+Shift+h move left
 bindsym $mod+Shift+j move down
 bindsym $mod+Shift+k move up
 bindsym $mod+Shift+l move right
 
-# Resize, quick nudges. Same width-only limit as the i3 config; height
-# lives in resize mode below.
+# Resize, quick nudges. AeroSpace's `resize smart` follows the
+# parent's orientation; sway can't, so these are width only and
+# height lives in resize mode below.
 bindsym $mod+minus resize shrink width 50 px
 bindsym $mod+equal resize grow   width 50 px
 
-# Workspaces. Like i3, a workspace goes away once its last window
-# closes; there is no persistent-workspaces equivalent.
+# ---- Workspaces -------------------------------------------------------
+
+# Unlike AeroSpace's persistent-workspaces, a sway workspace goes
+# away once its last window closes. The output pins above keep
+# numbering stable when it comes back.
 bindsym $mod+1 workspace number 1
 bindsym $mod+2 workspace number 2
 bindsym $mod+3 workspace number 3
@@ -66,9 +176,15 @@ bindsym $mod+Shift+5 move container to workspace number 5
 
 # Last-workspace toggle, mirroring `bind - last-window` in tmux.
 bindsym $mod+Tab       workspace back_and_forth
-bindsym $mod+Shift+Tab move workspace to output next
+bindsym $mod+Shift+Tab exec sway-workspace-next-output
 
-# Modes.
+# Cycle workspaces on the focused output, like a desktop alt-tab.
+# Both wrap, as --wrap-around does in AeroSpace.
+bindsym Mod1+Tab       workspace next_on_output
+bindsym Mod1+Shift+Tab workspace prev_on_output
+
+# ---- Modes ------------------------------------------------------------
+
 bindsym $mod+r         mode "resize"
 bindsym $mod+semicolon mode "service"
 
@@ -84,28 +200,81 @@ mode "resize" {
     bindsym Escape mode "default"
 }
 
-# Service mode. `r` restarts sway in place, the nearest thing to a
-# reset; see the i3 config for the AeroSpace entries with no equivalent.
+# Service mode. Sway has no flatten, join-with, or close-others, so
+# AeroSpace's r, backspace and shift+hjkl are replaced with the
+# nearest tree tools: split the focused container, or reset its
+# layout to the default.
 mode "service" {
-    bindsym Escape    reload; mode "default"
-    bindsym r         restart
-    bindsym f         floating toggle; mode "default"
-    bindsym backspace mode "default"
+    bindsym Escape reload; mode "default"
+    bindsym r      layout default; mode "default"
+    bindsym f      floating toggle; mode "default"
 
     bindsym v split vertical;   mode "default"
     bindsym b split horizontal; mode "default"
+
+    bindsym Return mode "default"
 }
 
-# Pin apps to workspaces. Native Wayland windows match on app_id, not
-# class; check ids with `swaymsg -t get_tree | grep app_id`. Xwayland
-# windows (Slack, some Electron builds) match on class instead.
-assign [app_id="(?i)ghostty"]  workspace number 1
-assign [app_id="(?i)wezterm"]  workspace number 1
-assign [app_id="(?i)firefox"]  workspace number 2
-assign [class="(?i)slack"]     workspace number 3
+# ---- Media and hardware keys ------------------------------------------
 
-# The workspace indicator macOS has no equivalent for.
+# --locked so they work on the lock screen, as on the mac.
+bindsym --locked XF86AudioRaiseVolume  exec wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+
+bindsym --locked XF86AudioLowerVolume  exec wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-
+bindsym --locked XF86AudioMute         exec wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle
+bindsym --locked XF86AudioMicMute      exec wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle
+bindsym --locked XF86MonBrightnessUp   exec brightnessctl set 5%+
+bindsym --locked XF86MonBrightnessDown exec brightnessctl set 5%-
+bindsym --locked XF86AudioPlay         exec playerctl play-pause
+bindsym --locked XF86AudioNext         exec playerctl next
+bindsym --locked XF86AudioPrev         exec playerctl previous
+
+# Screenshots to the clipboard. Print takes a region, like the mac's
+# cmd+shift+4; shift+Print takes the focused output.
+bindsym Print       exec grim -g "$(slurp)" - | wl-copy
+bindsym Shift+Print exec grim -o "$(swaymsg -t get_outputs \
+    | jq -r '.[] | select(.focused).name')" - | wl-copy
+
+# ---- Pin apps to workspaces -------------------------------------------
+
+# AeroSpace's on-window-detected. Native Wayland windows match on
+# app_id, Xwayland ones on class; check with
+# `swaymsg -t get_tree | grep -E 'app_id|class'`.
+assign [app_id="^com\.mitchellh\.ghostty$"] workspace number 1
+assign [app_id="(?i)wezterm"]               workspace number 1
+assign [app_id="(?i)firefox"]               workspace number 2
+assign [app_id="(?i)slack"]                 workspace number 3
+assign [class="(?i)slack"]                  workspace number 3
+
+# ---- Session ----------------------------------------------------------
+
+# Lock after 5 minutes idle, blank after 10, and lock before suspend
+# so the machine never wakes unlocked.
+exec swayidle -w \
+    timeout 300 '$lock' \
+    timeout 600 'swaymsg "output * power off"' \
+        resume  'swaymsg "output * power on"' \
+    before-sleep '$lock'
+
+# Notifications. macOS has its own; sway has none.
+exec mako --background-color $bg --text-color $fg \
+    --border-color $blue --default-timeout 5000
+
+# ---- Bar --------------------------------------------------------------
+
+# The workspace indicator AeroSpace leaves to the menu bar.
 bar {
-    status_command i3status
     position top
+    status_command i3status
+    font pango:RobotoMono Nerd Font 10
+
+    colors {
+        background $bg
+        statusline $fg
+        separator  $dim
+        #                  border  bg      text
+        focused_workspace  $blue   $blue   $bg
+        active_workspace   $bg_alt $bg_alt $fg
+        inactive_workspace $bg     $bg     $dim
+        urgent_workspace   $red    $red    $bg
+    }
 }
