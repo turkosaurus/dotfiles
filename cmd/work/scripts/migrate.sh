@@ -1,0 +1,359 @@
+#!/usr/bin/env bash
+# migrate.sh converts legacy plan.toml files to the .work/ layout.
+#
+# Usage: migrate.sh [-n] [WORKDIR]
+#
+#   -n       dry run: convert and validate in a temp dir, print what
+#            would change, and touch nothing under WORKDIR.
+#   WORKDIR  the root holding <repo>/<branch> worktrees (default ~/w).
+#
+# For every WORKDIR/<repo>/<branch>/plan.toml with no .work/meta.toml:
+#   1. convert it with yq and jq: a singular [pr] becomes [[pr]], blank
+#      issues and PRs are dropped, and tasks[] become checklist items
+#      (each task's first non-empty line, footnote marker stripped and
+#      duplicates dropped, becomes an unchecked deliverable on the first
+#      issue, or a change item on the first PR when there is no issue),
+#   2. stage .work/meta.toml and .work/review.toml in a temp tree and
+#      check them with the work binary (meta get, validate),
+#   3. copy plan.toml byte-for-byte to .work/plan.toml.bak,
+#   4. copy the staged files into .work/ and check them again in place,
+#   5. only then remove plan.toml.
+# Any failure undoes steps 3-4 for that worktree and leaves plan.toml
+# untouched. Tasks in a plan with no issue or PR are reported and kept
+# only in the backup. Legacy task files under WORKDIR/t are left alone.
+#
+# Needs yq (mikefarah v4), jq, and the new work binary: $WORK_BIN, or
+# `work` on PATH. Afterwards run `work sync -a`, which moves issue
+# checklists from worktrees into each issue's stub.
+
+usage() {
+  echo "usage: $(basename "$0") [-n] [WORKDIR]" >&2
+}
+
+die() {
+  echo "migrate: $*" >&2
+  exit 1
+}
+
+dry=0
+while getopts ":nh" opt; do
+  case $opt in
+    n) dry=1 ;;
+    h)
+      usage
+      exit 0
+      ;;
+    *)
+      usage
+      exit 2
+      ;;
+  esac
+done
+shift $((OPTIND - 1))
+if (($# > 1)); then
+  usage
+  exit 2
+fi
+
+if ! command -v jq >/dev/null 2>&1; then
+  die "jq not found on PATH"
+fi
+if ! command -v yq >/dev/null 2>&1; then
+  die "yq not found on PATH (want mikefarah yq v4)"
+fi
+if ! yq --version 2>&1 | grep -q 'mikefarah.*version v4'; then
+  die "yq is not mikefarah yq v4: $(yq --version 2>&1)"
+fi
+bin=${WORK_BIN:-work}
+if ! bin=$(command -v "$bin"); then
+  die "work binary not found: ${WORK_BIN:-work} (set WORK_BIN)"
+fi
+
+workdir=${1:-$HOME/w}
+if ! workdir=$(cd "$workdir" 2>/dev/null && pwd -P); then
+  die "no such dir: ${1:-$HOME/w}"
+fi
+
+if ! tmp=$(mktemp -d "${TMPDIR:-/tmp}/work-migrate.XXXXXX"); then
+  die "cannot create temp dir"
+fi
+trap 'rm -rf "$tmp"' EXIT
+if ! tmp=$(cd "$tmp" && pwd -P); then
+  die "cannot resolve temp dir"
+fi
+stage=$tmp/w
+if ! mkdir -p "$stage" "$tmp/xdg"; then
+  die "cannot create $stage"
+fi
+
+# writecfg writes a work config whose worktree root is $2, so the binary
+# looks only at that tree.
+writecfg() {
+  local q
+  if ! q=$(jq -rn --arg p "$2" '$p | @json'); then
+    return 1
+  fi
+  printf '[path]\nworktrees = %s\n' "$q" >"$1"
+}
+if ! writecfg "$tmp/stage.toml" "$stage" ||
+  ! writecfg "$tmp/real.toml" "$workdir"; then
+  die "cannot write temp config"
+fi
+
+# wk runs the work binary against the config in $1.
+wk() {
+  local cfg=$1
+  shift
+  WORK_CONFIG=$cfg XDG_CONFIG_HOME=$tmp/xdg "$bin" "$@"
+}
+
+# convert: legacy plan JSON -> {plan, texts, dest}. plan is the full new
+# plan (review comments included); texts are the converted tasks; dest
+# says where they went.
+read -r -d '' convert <<'JQ'
+def head_line:
+  split("\n") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))
+  | (.[0] // "");
+def clean:
+  if test("\\[\\^[^\\]]*\\]\\s*$")
+  then sub("\\s*\\[\\^[^\\]]*\\]\\s*$"; "") | clean
+  else gsub("\\s+$"; "") end;
+(if (.pr | type) == "object" then [.pr] else (.pr // []) end) as $prs
+| if any($prs[]; (.url // "") == "" and ((.comment // []) | length) > 0)
+  then error("a PR with no url has review comments") else . end
+| .pr = ($prs | map(select((.url // "") != "")))
+| .issue = ((.issue // []) | map(select((.url // "") != "")))
+| ((.tasks // []) | map(head_line | clean) | map(select(length > 0))
+  | reduce .[] as $t ([]; if index([$t]) then . else . + [$t] end)) as $texts
+| if any($texts[]; contains("<!-- work:footer -->")
+    or contains("<!-- /work:footer -->"))
+  then error("a task contains a footer delimiter") else . end
+| (if ($texts | length) == 0 then ""
+   elif (.issue | length) > 0 then "deliverables on \(.issue[0].url)"
+   elif (.pr | length) > 0 then "change items on \(.pr[0].url)"
+   else "" end) as $dest
+| if ($texts | length) == 0 then .
+  elif (.issue | length) > 0 then
+    (.issue[0].deliverable // []) as $have
+    | .issue[0].deliverable = $have + ($texts
+      | map(select(. as $t | $have | map(.text) | index([$t]) | not))
+      | map({text: ., done: false}))
+  elif (.pr | length) > 0 then
+    (.pr[0].change // []) as $have
+    | .pr[0].change = $have + ($texts
+      | map(select(. as $t | $have | map(.action) | index([$t]) | not))
+      | map({action: ., confirmation: "", jobs: [], done: false}))
+  else . end
+| del(.tasks)
+| if (.due // "") == "" then del(.due) else . end
+| .path = $rel + "/.work/meta.toml"
+| {plan: ., texts: $texts, dest: $dest}
+JQ
+
+# norm: drop the stored path and empty values, so nil and [] (and ""
+# and false) compare equal.
+read -r -d '' norm <<'JQ'
+del(.path)
+| walk(if type == "object" then with_entries(select(.value != null
+    and .value != [] and .value != "" and .value != false
+    and .value != {})) else . end)
+JQ
+
+# dtag keeps due a TOML datetime: from JSON, yq would write a string.
+dtag='with(select(has("due")); .due tag = "!!timestamp")'
+
+# verify checks dir's .work/ plan with the binary under config $1: it
+# must read back equal to the expected JSON in $3 and pass validate.
+verify() {
+  local cfg=$1 dir=$2 want=$3 got
+  if ! got=$(wk "$cfg" meta get -C "$dir" 2>&1); then
+    reason="meta get failed: $(head -1 <<<"$got")"
+    return 1
+  fi
+  if [[ "$(jq -S "$norm" <<<"$got")" != "$(jq -S "$norm" "$want")" ]]; then
+    reason="read back differs from conversion"
+    diff <(jq -S "$norm" "$want") <(jq -S "$norm" <<<"$got") |
+      head -20 >&2
+    return 1
+  fi
+  if ! (cd "$dir" || exit 1; wk "$cfg" validate >/dev/null 2>&1); then
+    reason="work validate failed"
+    return 1
+  fi
+}
+
+# stage converts $1 (a plan.toml) into $stage/<rel>/.work and verifies
+# it there. It leaves the converted wrapper JSON at $tmp/<rel>.json.
+stage_one() {
+  local legacy=$1 rel=$2 s=$stage/$2 out=$tmp/$2
+  if ! mkdir -p "$s/.work" "$(dirname "$out")"; then
+    reason="cannot create stage dir"
+    return 1
+  fi
+  if ! yq -p toml -o json "$legacy" >"$out.raw.json" 2>"$out.err"; then
+    reason="plan.toml does not parse: $(head -1 "$out.err")"
+    return 1
+  fi
+  if ! jq --arg rel "$rel" "$convert" "$out.raw.json" >"$out.json" \
+    2>"$out.err"; then
+    reason="conversion failed: $(head -1 "$out.err")"
+    return 1
+  fi
+  if ! jq '.plan' "$out.json" >"$out.plan.json" ||
+    ! jq '.plan | .pr |= map(del(.comment))' "$out.json" \
+      >"$out.meta.json" ||
+    ! jq '{pr: [.plan.pr[] | select((.comment // []) | length > 0)
+      | {url, comment}]}' "$out.json" >"$out.review.json"; then
+    reason="split failed"
+    return 1
+  fi
+  if ! yq -p json -o toml "$dtag" "$out.meta.json" >"$s/.work/meta.toml" \
+    2>"$out.err"; then
+    reason="cannot encode meta.toml: $(head -1 "$out.err")"
+    return 1
+  fi
+  if jq -e '.pr | length > 0' "$out.review.json" >/dev/null; then
+    if ! yq -p json -o toml "$out.review.json" >"$s/.work/review.toml" \
+      2>"$out.err"; then
+      reason="cannot encode review.toml: $(head -1 "$out.err")"
+      return 1
+    fi
+  fi
+  verify "$tmp/stage.toml" "$s" "$out.plan.json"
+}
+
+# undo removes what install wrote in $1/.work, and .work itself when
+# install created it.
+undo() {
+  local w=$1/.work
+  rm -f "$w/meta.toml" "$w/review.toml" "$w/plan.toml.bak"
+  if ((made)); then
+    rmdir "$w" 2>/dev/null
+  fi
+}
+
+# install backs up dir's plan.toml, copies the staged files in, checks
+# them in place, and only then removes plan.toml.
+install_one() {
+  local dir=$1 rel=$2 w=$1/.work s=$stage/$2/.work f
+  made=0
+  if ! [[ -d $w ]]; then
+    if ! mkdir "$w"; then
+      reason="cannot create .work/"
+      return 1
+    fi
+    made=1
+  fi
+  if ! cp -p "$dir/plan.toml" "$w/plan.toml.bak" ||
+    ! cmp -s "$dir/plan.toml" "$w/plan.toml.bak"; then
+    reason="backup failed"
+    undo "$dir"
+    return 1
+  fi
+  for f in meta.toml review.toml; do
+    if [[ -f $s/$f ]] && ! cp "$s/$f" "$w/$f"; then
+      reason="cannot write .work/$f"
+      undo "$dir"
+      return 1
+    fi
+  done
+  if ! verify "$tmp/real.toml" "$dir" "$tmp/$rel.plan.json"; then
+    reason="in place: $reason"
+    undo "$dir"
+    return 1
+  fi
+  if ! rm "$dir/plan.toml"; then
+    reason="migrated, but plan.toml could not be removed; remove it by hand"
+    return 1
+  fi
+}
+
+migrated=0
+skipped=0
+failed=()
+kept=()
+for dir in "$workdir"/*/*/; do
+  dir=${dir%/}
+  rel=${dir#"$workdir/"}
+  legacy=$dir/plan.toml
+  if [[ $rel == t/* ]]; then
+    continue
+  fi
+  if [[ -e $dir/.work/meta.toml ]]; then
+    echo "$rel: already has .work/meta.toml; skipped"
+    skipped=$((skipped + 1))
+    continue
+  fi
+  if ! [[ -f $legacy ]]; then
+    continue
+  fi
+  if [[ -e $dir/.work/review.toml || -e $dir/.work/plan.toml.bak ]]; then
+    failed+=("$rel: .work/ has review.toml or plan.toml.bak but no meta.toml")
+    echo "$rel: FAILED: leftover .work/ files"
+    continue
+  fi
+
+  reason=""
+  if ! stage_one "$legacy" "$rel"; then
+    failed+=("$rel: $reason")
+    echo "$rel: FAILED: $reason"
+    continue
+  fi
+
+  wrap=$tmp/$rel.json
+  n=$(jq '.texts | length' "$wrap")
+  dest=$(jq -r '.dest' "$wrap")
+  if ((n > 0)); then
+    if [[ -z $dest ]]; then
+      echo "$rel: $n task(s) with no issue or PR; kept only in .work/plan.toml.bak"
+      kept+=("$rel: $n task(s)")
+    else
+      echo "$rel: $n task(s) -> $dest"
+    fi
+    jq -r '.texts[] | "    " + .' "$wrap"
+  fi
+
+  if ((dry)); then
+    echo "$rel: would migrate"
+    migrated=$((migrated + 1))
+    continue
+  fi
+  if ! install_one "$dir" "$rel"; then
+    failed+=("$rel: $reason")
+    echo "$rel: FAILED: $reason; plan.toml left as it was"
+    continue
+  fi
+  echo "$rel: migrated"
+  migrated=$((migrated + 1))
+done
+
+legacy_tasks=0
+if [[ -d $workdir/t ]]; then
+  legacy_tasks=$(find "$workdir/t" -type f -name '*.toml' | wc -l | tr -d ' ')
+fi
+
+echo
+if ((dry)); then
+  echo "dry run: nothing written"
+  echo "would migrate: $migrated"
+else
+  echo "migrated: $migrated"
+fi
+echo "skipped:  $skipped"
+echo "failed:   ${#failed[@]}"
+for f in "${failed[@]}"; do
+  echo "  $f"
+done
+echo "tasks kept only in .work/plan.toml.bak: ${#kept[@]} plan(s)"
+for k in "${kept[@]}"; do
+  echo "  $k"
+done
+echo "left alone: $legacy_tasks legacy task file(s) in $workdir/t"
+if ((dry)); then
+  echo "next: run without -n, then run \`work sync -a\`"
+else
+  echo "next: run \`work sync -a\` to move issue checklists into stubs"
+fi
+if ((${#failed[@]} > 0)); then
+  exit 1
+fi
