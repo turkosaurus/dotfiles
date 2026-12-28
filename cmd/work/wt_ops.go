@@ -20,7 +20,7 @@ type rmCmd struct {
 }
 
 type cleanCmd struct {
-	DryRun bool `arg:"-d,--dry-run" help:"show what would be removed"`
+	DryRun bool `arg:"-n,--dry-run" help:"show what would be removed"`
 }
 
 // runRm removes worktrees: .work/ is copied to ~/w/.trash, then git
