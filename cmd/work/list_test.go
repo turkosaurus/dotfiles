@@ -51,8 +51,8 @@ func TestInventoryRows(t *testing.T) {
 		icon, name, path string
 	}{
 		{iconStub, "engineering:4400  probe  Staging returns 419", filepath.Join(w, "engineering", "4400")},
-		{iconWorktree, "cloud:probe  #4400  [#1] Add probe", twoPRs},
-		{iconWorktree, "cloud:probe  #4400  [#2] Retry probe", twoPRs},
+		{iconWorktree, "cloud:probe  #4400  #1 Add probe", twoPRs},
+		{iconWorktree, "cloud:probe  #4400  #2 Retry probe", twoPRs},
 		{iconWorktree, "cloud:chore  chore title", noPR},
 		// A plan titled after its branch shows the branch once.
 		{iconWorktree, "cloud:seeded", seeded},
