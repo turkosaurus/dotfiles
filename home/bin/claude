@@ -8,6 +8,14 @@ if [[ -z "$CLAUDE_SETTINGS_MERGED" ]]; then
     BASE="$HOME/.claude/settings.base.json"
     SETTINGS="$HOME/.claude/settings.json"
 
+    # settings.json used to be a tracked file symlinked in by dotsync.
+    # Once a pull deletes the repo copy, the symlink dangles and cp
+    # refuses to write through it, so drop it and reseed from base.
+    if [[ -L "$SETTINGS" && ! -e "$SETTINGS" ]]; then
+        echo "claude: replacing dangling $SETTINGS; reseeding from base" >&2
+        rm -f "$SETTINGS"
+    fi
+
     # Seed settings.json from base if missing
     if [[ ! -f "$SETTINGS" ]]; then
         cp "$BASE" "$SETTINGS"
@@ -24,7 +32,9 @@ if [[ -z "$CLAUDE_SETTINGS_MERGED" ]]; then
         spinnerVerbs:   .[1].spinnerVerbs,
         effortLevel:    .[1].effortLevel,
         statusLine:     .[1].statusLine,
-        sandbox:        .[1].sandbox
+        sandbox:        .[1].sandbox,
+        mcpServers:     .[1].mcpServers,
+        extraKnownMarketplaces: .[1].extraKnownMarketplaces
     }' "$SETTINGS" "$BASE" > "$SETTINGS.tmp"; then
         rm -f "$SETTINGS.tmp"
         echo "claude: failed to merge settings, continuing with existing" >&2
