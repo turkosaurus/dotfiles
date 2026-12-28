@@ -261,7 +261,7 @@ func applySprintChanges(res sprintFetchResult, out *sprintOutput, actions []spri
 		preApply := len(out.lines)
 		failed += applySprint(loudSprintActions(actions), out)
 		for _, l := range out.lines[preApply:] {
-			fmt.Print(l)
+			fmt.Fprint(os.Stderr, l)
 		}
 		if failed == 0 {
 			pterm.Success.Printfln("applied %d sprint change(s)", loud)

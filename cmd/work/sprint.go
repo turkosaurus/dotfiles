@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -359,12 +360,12 @@ func issueNeedsStamp(p plan.Plan, url, projectURL, status string) bool {
 	return false
 }
 
-// flushLines prints the buffered per-item output. Callers should invoke
+// flushLines prints the buffered per-item output to stderr. Callers invoke
 // this after any concurrent progress indicator has stopped, then decide
 // separately whether to render the summary table via renderTable.
 func (s sprintOutput) flushLines() {
 	for _, l := range s.lines {
-		fmt.Print(l)
+		fmt.Fprint(os.Stderr, l)
 	}
 }
 
