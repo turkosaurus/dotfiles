@@ -1,6 +1,7 @@
 package job
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -217,7 +218,7 @@ func TestRunTeesLog(t *testing.T) {
 	logPath := filepath.Join(dir, "j.log")
 	src := []byte(shebangLine + "echo hi; echo oops >&2; exit 3\n")
 	for range 2 {
-		code, err := run("j.sh", src, logPath, nil, io.Discard)
+		code, err := run("j.sh", src, logPath, nil, io.Discard, false)
 		require.NoError(t, err)
 		require.Equal(t, 3, code)
 	}
@@ -232,7 +233,7 @@ func TestRunLogSymlinkRefused(t *testing.T) {
 	require.NoError(t, os.Mkdir(filepath.Join(dir, plan.DirName), 0o755))
 	logPath := filepath.Join(dir, plan.DirName, "j.log")
 	require.NoError(t, os.Symlink(outside, logPath))
-	_, err := run("j.sh", []byte("echo hi\n"), logPath, nil, io.Discard)
+	_, err := run("j.sh", []byte("echo hi\n"), logPath, nil, io.Discard, false)
 	assert.Error(t, err, "run wrote through a log symlink")
 	assert.Equal(t, "keep", readFile(t, outside), "outside file changed")
 }
@@ -241,7 +242,7 @@ func TestRunSignal(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "j.log")
 	src := []byte(shebangLine + "echo before\nkill -TERM $$\n")
-	code, err := run("j.sh", src, logPath, nil, io.Discard)
+	code, err := run("j.sh", src, logPath, nil, io.Discard, false)
 	require.NoError(t, err)
 	assert.Equal(t, 128+15, code)
 	assert.Equal(t, "before\n", readFile(t, logPath), "log")
@@ -254,7 +255,7 @@ func TestRunSignal(t *testing.T) {
 func TestRunInterrupt(t *testing.T) {
 	if dir := os.Getenv("WORK_INTERRUPT_HELPER"); dir != "" {
 		src := []byte(shebangLine + "echo before\nkill -INT 0\nsleep 5\necho after\n")
-		code, err := run("j.sh", src, filepath.Join(dir, "j.log"), nil, io.Discard)
+		code, err := run("j.sh", src, filepath.Join(dir, "j.log"), nil, io.Discard, false)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
@@ -294,7 +295,7 @@ func TestRunWaitDelay(t *testing.T) {
 	})
 	src := fmt.Sprintf("%ssleep 30 &\necho $! > %q\nexit 4\n", shebangLine, pidFile)
 	start := time.Now()
-	code, err := run("j.sh", []byte(src), filepath.Join(dir, "j.log"), nil, io.Discard)
+	code, err := run("j.sh", []byte(src), filepath.Join(dir, "j.log"), nil, io.Discard, false)
 	assert.Less(t, time.Since(start), 5*time.Second, "run took too long")
 	require.NoError(t, err)
 	assert.Equal(t, 4, code)
@@ -329,7 +330,7 @@ func TestLibSH(t *testing.T) {
 	var ee *exec.ExitError
 	require.ErrorAs(t, err, &ee, "want exit 1 from fail: %s", out)
 	require.Equal(t, 1, ee.ExitCode(), "want exit 1 from fail: %s", out)
-	want := "info:   hello world\nwarn:   w\nerror:  e\ndebug:  d\nerror:  boom\n"
+	want := " INFO   hello world\n WARN   w\n ERROR  e\n DEBUG  d\n ERROR  boom\n"
 	assert.Equal(t, want, string(out), "output")
 	out, err = exec.Command("bash", "-n", "scripts/template.sh").CombinedOutput()
 	assert.NoError(t, err, "bash -n template.sh: %s", out)
@@ -390,4 +391,36 @@ func TestExecConsoleFails(t *testing.T) {
 	_, err := Exec(dir, "j", false, con)
 	assert.Error(t, err)
 	assert.NoFileExists(t, filepath.Join(dir, plan.DirName, "j.log"), "ran")
+}
+
+func TestPlainWriterStripsSplitSequences(t *testing.T) {
+	var b strings.Builder
+	p := &plainWriter{w: &b}
+	for _, chunk := range []string{"\x1b[30;4", "6m INFO \x1b[0m \x1b[96mhi\x1b", "[0m\n", "\x1b]0;title\x07ok\n"} {
+		n, err := p.Write([]byte(chunk))
+		require.NoError(t, err)
+		assert.Equal(t, len(chunk), n)
+	}
+	assert.Equal(t, " INFO  hi\nok\n", b.String())
+}
+
+// TestRunColorsTerminalNotLog checks that a colored run forces color in
+// the job while its log stays plain.
+func TestRunColorsTerminalNotLog(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "j.log")
+	var out bytes.Buffer
+	src := []byte(shebangLine + `printf '%s\n' "${CLICOLOR_FORCE:-unset}"; printf '\e[31mred\e[0m\n'` + "\n")
+	code, err := run("j.sh", src, logPath, nil, &out, true)
+	require.NoError(t, err)
+	require.Equal(t, 0, code)
+	assert.Equal(t, "1\n\x1b[31mred\x1b[0m\n", out.String(), "terminal")
+	got, err := os.ReadFile(logPath)
+	require.NoError(t, err)
+	assert.Equal(t, "1\nred\n", string(got), "log")
+
+	out.Reset()
+	_, err = run("j.sh", src, filepath.Join(dir, "k.log"), nil, &out, false)
+	require.NoError(t, err)
+	assert.Contains(t, out.String(), "unset", "color forced without a terminal")
 }
