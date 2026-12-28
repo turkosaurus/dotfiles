@@ -244,3 +244,21 @@ func TestTransition(t *testing.T) {
 	assert.Equal(t, "mergeable: draft → clean", transition("mergeable", "draft", "clean"))
 	assert.Equal(t, "mergeable: clean → [none]", transition("mergeable", "clean", ""))
 }
+
+// TestSyncAllDryRunSeedsNothing checks that a dry run reports a worktree
+// with no plan instead of writing one.
+func TestSyncAllDryRunSeedsNothing(t *testing.T) {
+	tempWorkDir(t)
+	noGitHub(t, nil)
+	dir := filepath.Join(defaultWorkDir, "cloud", "fresh")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	out, err := exec.Command("git", "-C", dir, "init", "-q").CombinedOutput()
+	require.NoError(t, err, string(out))
+	var pushes []footersync.Push
+	require.NoError(t, fetchAll(true, &pushes), "fetchAll")
+	assert.NoFileExists(t, plan.PathFor(dir), "dry run seeded a plan")
+	// The real run seeds before it fetches; the fetch itself fails here
+	// because the repo has no remote, which this test doesn't need.
+	_ = fetchAll(false, &pushes)
+	assert.FileExists(t, plan.PathFor(dir), "real run did not seed")
+}
