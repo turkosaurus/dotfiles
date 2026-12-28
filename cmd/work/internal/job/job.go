@@ -26,7 +26,7 @@ type Console struct {
 	In       io.Reader
 	Out, Err io.Writer
 	TTY      bool // in is a terminal a human answers on
-	Color    bool // highlight the script on out
+	Color    bool // highlight the script and color the job's output on out
 }
 
 // List creates workDir and returns the names of the jobs in it.
@@ -118,7 +118,7 @@ func Exec(dir, job string, dryRun bool, con Console) (int, error) {
 		return 125, nil
 	}
 
-	return run(s.path, s.src, s.logPath, con.In, con.Out)
+	return run(s.path, s.src, s.logPath, con.In, con.Out, con.Color)
 }
 
 // run runs src, the approved bytes of script, reading in, with its
@@ -128,7 +128,8 @@ func Exec(dir, job string, dryRun bool, con Console) (int, error) {
 // file swapped in before `source` can run.
 // It returns the job's exit code, or 128+signal when killed.
 // An error means the job never started.
-func run(script string, src []byte, logPath string, in io.Reader, out io.Writer) (int, error) {
+func run(script string, src []byte, logPath string, in io.Reader, out io.Writer,
+	color bool) (int, error) {
 	lib, err := libPipe()
 	if err != nil {
 		return 0, err
@@ -145,14 +146,19 @@ func run(script string, src []byte, logPath string, in io.Reader, out io.Writer)
 	// result, and a log close error cannot change it.
 	defer func() { _ = f.Close() }()
 
-	// One writer for both streams, so exec copies them in order.
-	w := io.MultiWriter(out, f)
+	// One writer for both streams, so exec copies them in order. The log
+	// copy drops escape sequences so it stays plain text.
+	w := io.MultiWriter(out, &plainWriter{w: f})
 	cmd := exec.Command("bash", "-c", string(src), script)
 	cmd.Stdin = in
 	cmd.Stdout = w
 	cmd.Stderr = w
 	cmd.ExtraFiles = []*os.File{lib}
 	cmd.Env = append(os.Environ(), "WORK_LIB=/dev/fd/3")
+	if color {
+		// The job writes to a pipe, so it can't see the terminal itself.
+		cmd.Env = append(cmd.Env, "CLICOLOR_FORCE=1")
+	}
 	// A process the job backgrounds can hold the output pipe open
 	// after the job exits; stop waiting on it shortly after.
 	cmd.WaitDelay = 2 * time.Second
