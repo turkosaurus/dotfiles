@@ -61,18 +61,19 @@ func branchKey(repo, branch string) string {
 	return strings.ToLower(repo) + "\x00" + branch
 }
 
-// reportUntrackedPRs lists the user's untracked open PRs as
-// `work new <url>` lines to run. It creates nothing.
+// reportUntrackedPRs lists the user's untracked open PRs on w as
+// `work new <url>` lines to run; the heading and any error go to stderr.
+// It creates nothing.
 func reportUntrackedPRs(w io.Writer) {
 	urls, err := untrackedPRs()
 	if err != nil {
-		pterm.Warning.WithWriter(w).Printfln("%v", err)
+		pterm.Warning.Printfln("%v", err)
 		return
 	}
 	if len(urls) == 0 {
 		return
 	}
-	pterm.Info.WithWriter(w).Println("open PRs with no worktree:")
+	pterm.Info.Println("open PRs with no worktree:")
 	for _, url := range urls {
 		fmt.Fprintf(w, "  work new %s\n", url)
 	}

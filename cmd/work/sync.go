@@ -47,10 +47,10 @@ func runSprintOnly(dryRun bool) error {
 func runSync(c *syncCmd) error {
 	syncErrors = 0
 	pushes, err := fetch(c.All, c.DryRun)
-	rep, uerr := footerSyncer(os.Stdout).Offer(footersync.Live(pushes), tty.Stdin(), confirmYes)
-	printFooterReport(os.Stdout, rep)
+	rep, uerr := footerSyncer(os.Stderr).Offer(footersync.Live(pushes), tty.Stdin(), confirmYes)
+	printFooterReport(os.Stderr, rep)
 	if uerr != nil {
-		printSyncError(os.Stdout, "%v", uerr)
+		printSyncError(os.Stderr, "%v", uerr)
 	}
 	if err == nil && syncErrors > 0 {
 		return errPrinted
@@ -98,10 +98,10 @@ func fetchOne(dryRun bool, pushes *[]footersync.Push) error {
 	// An issue stub has no git to sync; it holds its issue's footer.
 	if wt.Stub {
 		if !dryRun {
-			ps, rep, err := footerSyncer(os.Stdout).Fetch([]string{wt.Path}, nil)
-			printFooterReport(os.Stdout, rep)
+			ps, rep, err := footerSyncer(os.Stderr).Fetch([]string{wt.Path}, nil)
+			printFooterReport(os.Stderr, rep)
 			if err != nil {
-				printSyncError(os.Stdout, "footers %s: %v", wt, err)
+				printSyncError(os.Stderr, "footers %s: %v", wt, err)
 			}
 			*pushes = append(*pushes, ps...)
 		}
@@ -137,17 +137,14 @@ func fetchOne(dryRun bool, pushes *[]footersync.Push) error {
 	// so their spinners render in distinct rows (no cursor collisions).
 	// Sprint fetch runs concurrently with syncRoot; reconcile still waits
 	// for syncRoot + auto-close so trackedPlans reads a consistent view.
-	multi := pterm.DefaultMultiPrinter
-	if _, err := multi.Start(); err != nil {
-		log.Debug("multi.Start", log.Args("err", err))
-	}
+	area := startLive()
 	sprintSpinner, _ := pterm.DefaultSpinner.
 		WithText("syncing sprint").
-		WithWriter(multi.NewWriter()).
+		WithWriter(area.NewWriter()).
 		Start()
 	wtSpinner, _ := pterm.DefaultSpinner.
 		WithText(fmt.Sprintf("syncing %s", wt)).
-		WithWriter(multi.NewWriter()).
+		WithWriter(area.NewWriter()).
 		Start()
 
 	sprintCh := make(chan sprintFetchResult, 1)
@@ -174,18 +171,16 @@ func fetchOne(dryRun bool, pushes *[]footersync.Push) error {
 	// The sprint plan runs after footers and auto-close, so no plan error
 	// is known yet.
 	stopSprintSpinner(sprintSpinner, sprintRes, nil)
-	if _, err := multi.Stop(); err != nil {
-		log.Debug("multi.Stop", log.Args("err", err))
-	}
+	area.stop()
 
 	// Footers fetch after the PR/issue refresh and before auto-close,
 	// with the spinners stopped. Ticks are pulled; GitHub updates are
 	// offered once the fetch is done.
 	if !dryRun && res.err == nil {
-		ps, rep, err := footerSyncer(os.Stdout).Fetch([]string{wt.Path}, res.issues)
-		printFooterReport(os.Stdout, rep)
+		ps, rep, err := footerSyncer(os.Stderr).Fetch([]string{wt.Path}, res.issues)
+		printFooterReport(os.Stderr, rep)
 		if err != nil {
-			printSyncError(os.Stdout, "footers %s: %v", wt, err)
+			printSyncError(os.Stderr, "footers %s: %v", wt, err)
 		}
 		*pushes = append(*pushes, ps...)
 	}
@@ -194,7 +189,7 @@ func fetchOne(dryRun bool, pushes *[]footersync.Push) error {
 	// Skipped in dry-run so `-n` is genuinely read-only. Done before
 	// planSprint so trackedPlans sees a consistent view.
 	if res.autoClose && !dryRun {
-		printAutoClose(os.Stdout, autoCloseWorktrees(os.Stdout,
+		printAutoClose(os.Stderr, autoCloseWorktrees(os.Stderr,
 			[]autoCloseCandidate{{wt, res.closeReason}},
 			autoCloseAllowed, autoCloseConfirm, closeMergedWorktree))
 	}
@@ -437,19 +432,16 @@ func fetchAll(dryRun bool, pushes *[]footersync.Push) error {
 	// a 2-tick bar: 1/2 after fetch completes (network), 2/2 after
 	// reconcile completes (disk writes). All per-item output is buffered
 	// and printed after both bars stop.
-	multi := pterm.DefaultMultiPrinter
-	if _, err := multi.Start(); err != nil {
-		log.Debug("multi.Start", log.Args("err", err))
-	}
+	area := startLive()
 
 	// Sprint spinner first (top of the stacked MultiPrinter area), then the
 	// worktree progress bar below. WithRemoveWhenDone drops the bar frame
 	// on Stop so we can print an OK line in its place.
 	sprintSpinner, _ := pterm.DefaultSpinner.
 		WithText("syncing sprint").
-		WithWriter(multi.NewWriter()).
+		WithWriter(area.NewWriter()).
 		Start()
-	wtWriter := multi.NewWriter()
+	wtWriter := area.NewWriter()
 	wtBar, _ := pterm.DefaultProgressbar.
 		WithTotal(len(wts)).
 		WithTitle("worktrees").
@@ -487,9 +479,7 @@ func fetchAll(dryRun bool, pushes *[]footersync.Push) error {
 	sprintRes := <-sprintCh
 	sprintOut, sprintActions, serr := planSprint(sprintRes, dryRun)
 	stopSprintSpinner(sprintSpinner, sprintRes, serr)
-	if _, err := multi.Stop(); err != nil {
-		log.Debug("multi.Stop", log.Args("err", err))
-	}
+	area.stop()
 
 	// Now bars are down; flush all buffered output.
 	failed := 0
@@ -511,10 +501,10 @@ func fetchAll(dryRun bool, pushes *[]footersync.Push) error {
 				maps.Copy(fetched, r.out.issues)
 			}
 		}
-		ps, rep, err := footerSyncer(os.Stdout).Fetch(dirs, fetched)
-		printFooterReport(os.Stdout, rep)
+		ps, rep, err := footerSyncer(os.Stderr).Fetch(dirs, fetched)
+		printFooterReport(os.Stderr, rep)
 		if err != nil {
-			printSyncError(os.Stdout, "%v", err)
+			printSyncError(os.Stderr, "%v", err)
 		}
 		*pushes = append(*pushes, ps...)
 	}
@@ -528,7 +518,7 @@ func fetchAll(dryRun bool, pushes *[]footersync.Push) error {
 				cands = append(cands, autoCloseCandidate{r.wt, r.out.closeReason})
 			}
 		}
-		printAutoClose(os.Stdout, autoCloseWorktrees(os.Stdout, cands,
+		printAutoClose(os.Stderr, autoCloseWorktrees(os.Stderr, cands,
 			autoCloseAllowed, autoCloseConfirm, closeMergedWorktree))
 	}
 	sprintOut.flushLines()
