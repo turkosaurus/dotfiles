@@ -238,3 +238,9 @@ func TestPrintFooterReportLevels(t *testing.T) {
 		assert.Equal(t, tt.err, syncErrors == 1, "kind %d counted", tt.kind)
 	}
 }
+
+func TestTransition(t *testing.T) {
+	assert.Equal(t, "mergeable: draft", transition("mergeable", "", "draft"))
+	assert.Equal(t, "mergeable: draft → clean", transition("mergeable", "draft", "clean"))
+	assert.Equal(t, "mergeable: clean → [none]", transition("mergeable", "clean", ""))
+}

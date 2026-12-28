@@ -880,7 +880,7 @@ func diffPlans(a, b plan.Plan, prURL string) string {
 	var parts []string
 
 	if a.Status != b.Status {
-		parts = append(parts, fmt.Sprintf("status: %s → %s", nonEmpty(string(a.Status)), nonEmpty(string(b.Status))))
+		parts = append(parts, transition("status", string(a.Status), string(b.Status)))
 	}
 
 	aPR, bPR := plan.PRByURL(a, prURL), plan.PRByURL(b, prURL)
@@ -896,12 +896,12 @@ func diffPlans(a, b plan.Plan, prURL string) string {
 	// mergeability so a merge shows up as "pr: OPEN → MERGED" rather than
 	// the noisier "pr: clean → unknown".
 	if aPR.URL != "" && bPR.URL != "" && aPR.State != bPR.State {
-		parts = append(parts, fmt.Sprintf("pr: %s → %s", nonEmpty(aPR.State), nonEmpty(bPR.State)))
+		parts = append(parts, transition("pr", aPR.State, bPR.State))
 	}
 	// PR: mergeability (only interesting while OPEN — merged/closed PRs
 	// intentionally report "unknown", already covered by the state line).
 	if aPR.URL != "" && bPR.URL != "" && bPR.State == "OPEN" && aPR.Mergeable != bPR.Mergeable {
-		parts = append(parts, fmt.Sprintf("pr: %s→%s", nonEmpty(aPR.Mergeable), nonEmpty(bPR.Mergeable)))
+		parts = append(parts, transition("mergeable", aPR.Mergeable, bPR.Mergeable))
 	}
 	// PR: title
 	if aPR.URL != "" && bPR.URL != "" && aPR.Title != bPR.Title {
@@ -959,11 +959,17 @@ func diffPlans(a, b plan.Plan, prURL string) string {
 	return strings.Join(parts, ", ")
 }
 
-func nonEmpty(s string) string {
-	if s == "" {
-		return "—"
+// transition describes a field changing from old to new for a sync note.
+// A first value has no arrow ("status: open"); a cleared one ends in
+// "[none]" ("mergeable: clean → [none]").
+func transition(label, old, new string) string {
+	switch {
+	case old == "":
+		return fmt.Sprintf("%s: %s", label, new)
+	case new == "":
+		return fmt.Sprintf("%s: %s → [none]", label, old)
 	}
-	return s
+	return fmt.Sprintf("%s: %s → %s", label, old, new)
 }
 
 func hasIssueURL(issues []plan.Issue, url string) bool {

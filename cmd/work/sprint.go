@@ -199,8 +199,8 @@ func planSprint(r sprintFetchResult, dryRun bool) (sprintOutput, []sprintAction,
 					continue
 				}
 				if dueDrifted {
-					note := fmt.Sprintf("due: %s → %s",
-						dueNote(p.Due), it.SprintEnd.Format("2006-01-02"))
+					note := transition("due", dueNote(p.Due),
+						it.SprintEnd.Format("2006-01-02"))
 					out.info("%s %s (%s)", updateVerb, label, note)
 					newDue := it.SprintEnd
 					actions = append(actions, sprintAction{
@@ -501,11 +501,11 @@ func resolveAssignees(cfg []string) ([]string, error) {
 	return out, nil
 }
 
-// dueNote renders a due date for reconcile summary lines, or "none" when
-// the plan has no due set (so the "→ new-date" side reads cleanly).
+// dueNote renders a due date for reconcile summary lines, or "" when
+// the plan has no due set, so transition shows only the new date.
 func dueNote(t time.Time) string {
 	if t.IsZero() {
-		return "none"
+		return ""
 	}
 	return t.Format("2006-01-02")
 }
