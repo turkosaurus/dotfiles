@@ -20,7 +20,7 @@ const (
 // half of a CheckState key.
 const (
 	sectionDeliverables = plan.SectionDeliverables
-	sectionChange       = plan.SectionChange
+	sectionChanges      = plan.SectionChanges
 	sectionDeploy       = plan.SectionDeploy
 )
 
@@ -34,7 +34,7 @@ type item struct {
 	done          bool
 }
 
-// section is one `### <name>` list.
+// section is one `## <name>` list.
 type section struct {
 	name  string
 	items []item
@@ -68,7 +68,7 @@ func (c Checklist) sections() []section {
 	}
 	return []section{
 		{sectionDeliverables, dl},
-		{sectionChange, items(*c.change)},
+		{sectionChanges, items(*c.change)},
 		{sectionDeploy, items(*c.deploy)},
 	}
 }
@@ -91,7 +91,7 @@ func (c Checklist) SetChecks(cs CheckState) {
 			}
 		}
 	}
-	setItemChecks(*c.change, sectionChange, cs)
+	setItemChecks(*c.change, sectionChanges, cs)
 	setItemChecks(*c.deploy, sectionDeploy, cs)
 }
 
@@ -142,7 +142,7 @@ func render(sections []section, closes []string) string {
 		if len(s.items) == 0 {
 			continue
 		}
-		lines := []string{"### " + s.name}
+		lines := []string{"## " + s.name}
 		for _, it := range s.items {
 			line := Checkbox(it.done) + " " + it.text
 			if it.confirm != "" {

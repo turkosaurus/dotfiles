@@ -25,10 +25,10 @@ func TestRenderPRFooterGolden(t *testing.T) {
 	got := renderPR(pr, []string{"#4400"})
 	want := strings.Join([]string{
 		"<!-- work:footer -->",
-		"### Change",
+		"## changes",
 		"- [ ] retry probe three times before failing[^work-1]",
 		"",
-		"### Deploy",
+		"## deploy",
 		"- [ ] apply terraform to staging[^work-2]",
 		"",
 		"Closes #4400",
@@ -54,15 +54,15 @@ func TestRenderIssueFooterGolden(t *testing.T) {
 	got := renderIssue(iss)
 	want := strings.Join([]string{
 		"<!-- work:footer -->",
-		"### Deliverables",
+		"## deliverables",
 		"- [x] runbook page for the new probe",
 		"- [ ] https://github.com/getlantern/lantern-cloud/pull/4412",
 		"- [ ] closes https://github.com/getlantern/lantern-cloud/pull/4418",
 		"",
-		"### Change",
+		"## changes",
 		"- [x] write the probe",
 		"",
-		"### Deploy",
+		"## deploy",
 		"- [ ] announce in #ops[^work-1]",
 		"",
 		"[^work-1]: thread posted",
@@ -72,7 +72,7 @@ func TestRenderIssueFooterGolden(t *testing.T) {
 }
 
 func TestRenderSmall(t *testing.T) {
-	deploy := "<!-- work:footer -->\n### Deploy\n- [ ] roll\n<!-- /work:footer -->"
+	deploy := "<!-- work:footer -->\n## deploy\n- [ ] roll\n<!-- /work:footer -->"
 	for _, tc := range []struct {
 		name, got, want string
 	}{
@@ -80,7 +80,7 @@ func TestRenderSmall(t *testing.T) {
 		{"empty issue", renderIssue(plan.Issue{URL: "https://x/issues/1"}), ""},
 		{"only deliverables",
 			renderIssue(plan.Issue{Deliverable: []plan.Deliverable{{Text: "runbook"}}}),
-			"<!-- work:footer -->\n### Deliverables\n- [ ] runbook\n<!-- /work:footer -->"},
+			"<!-- work:footer -->\n## deliverables\n- [ ] runbook\n<!-- /work:footer -->"},
 		{"jobs omitted",
 			renderPR(plan.PR{Deploy: []plan.Item{{Action: "roll", Jobs: []string{"prod-apply"}}}}, nil),
 			deploy},
@@ -99,10 +99,10 @@ func TestFooterShape(t *testing.T) {
 	}
 	got := Parse(renderIssue(iss)).keys()
 	want := []string{
-		"Deliverables\x00runbook",
-		"Deliverables\x00closes x",
-		"Change\x00write the probe",
-		"Deploy\x00announce",
+		"deliverables\x00runbook",
+		"deliverables\x00closes x",
+		"changes\x00write the probe",
+		"deploy\x00announce",
 	}
 	assert.Equal(t, want, got, "shape")
 }
@@ -216,7 +216,7 @@ func TestCRLFFooters(t *testing.T) {
 }
 
 func TestSplicedFooterCheck(t *testing.T) {
-	good := delimOpen + "\n### Deliverables\n- [ ] a\n" + delimClose
+	good := delimOpen + "\n## deliverables\n- [ ] a\n" + delimClose
 	assert.NoError(t, CheckSpliced("intro", good), "good footer refused")
 	// A rendered footer smuggling a second block.
 	two := good + "\n" + good

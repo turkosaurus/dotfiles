@@ -408,7 +408,7 @@ func updateAll(t *testing.T, dirs []string, store BodyStore,
 }
 
 func TestPushSummaryEscapesRemote(t *testing.T) {
-	remote := footerOpen + "\n### Deliverables\n- [ ] a\x1b[2J\r\u202eevil\n" + footerClose
+	remote := footerOpen + "\n## deliverables\n- [ ] a\x1b[2J\r\u202eevil\n" + footerClose
 	s := pushSummary([]Push{{url: fsIssue, remote: remote, footer: footerOpen + "\n" + footerClose}})
 	for _, raw := range []string{"\x1b", "\r", "\u202e"} {
 		assert.NotContains(t, s, raw, "summary holds raw %q", raw)

@@ -20,7 +20,7 @@ func footerOf(t *testing.T, a, b bool, extra ...string) string {
 }
 
 func TestMergeChecks(t *testing.T) {
-	keyA, keyB := "Deliverables\x00a", "Deliverables\x00b"
+	keyA, keyB := "deliverables\x00a", "deliverables\x00b"
 	base := footerOf(t, false, false)
 	cases := []struct {
 		name             string
@@ -86,10 +86,10 @@ func TestApplyChecks(t *testing.T) {
 		Deploy: []plan.Item{{Action: "announce in #ops", Confirmation: "thread posted"}},
 	}
 	cs := CheckState{
-		"Deliverables\x00runbook page for the new probe":                        false,
-		"Deliverables\x00https://github.com/getlantern/lantern-cloud/pull/4412": true,
-		"Deploy\x00announce in #ops":                                            true,
-		"Change\x00not an item":                                                 true,
+		"deliverables\x00runbook page for the new probe":                        false,
+		"deliverables\x00https://github.com/getlantern/lantern-cloud/pull/4412": true,
+		"deploy\x00announce in #ops":                                            true,
+		"changes\x00not an item":                                                true,
 	}
 	IssueChecklist(&iss).SetChecks(cs)
 	assert.False(t, iss.Deliverable[0].Done, "issue after apply = %+v", iss)
@@ -109,7 +109,7 @@ func TestApplyChecks(t *testing.T) {
 		}},
 	}
 	PRChecklist(&pr).SetChecks(CheckState{
-		"Change\x00retry probe three times before failing": true,
+		"changes\x00retry probe three times before failing": true,
 	})
 	assert.True(t, pr.Change[0].Done, "pr after apply = %+v", pr)
 	assert.False(t, pr.Deploy[0].Done, "pr after apply = %+v", pr)

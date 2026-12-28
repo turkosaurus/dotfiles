@@ -19,11 +19,11 @@ const (
 )
 
 // Checklist section names, in render order. A footer renders each as a
-// heading.
+// `## <name>` heading.
 const (
-	SectionDeliverables = "Deliverables"
-	SectionChange       = "Change"
-	SectionDeploy       = "Deploy"
+	SectionDeliverables = "deliverables"
+	SectionChanges      = "changes"
+	SectionDeploy       = "deploy"
 )
 
 // trailingMark matches any trailing footnote-style marker. Item text may
@@ -59,7 +59,7 @@ func CheckItems(deliverable []Deliverable, change, deploy []Item) error {
 	for _, sec := range []struct {
 		name  string
 		items []Item
-	}{{SectionChange, change}, {SectionDeploy, deploy}} {
+	}{{SectionChanges, change}, {SectionDeploy, deploy}} {
 		var texts, confirms []string
 		for _, it := range sec.items {
 			texts = append(texts, it.Action)
