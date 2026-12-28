@@ -175,8 +175,9 @@ func fetchOne(dryRun bool, pushes *[]footersync.Push) error {
 	// Skipped in dry-run so `-d` is genuinely read-only. Done before
 	// planSprint so trackedPlans sees a consistent view.
 	if res.autoClose && !dryRun {
-		printAutoClose(os.Stdout, autoCloseWorktrees(
-			[]autoCloseCandidate{{wt, res.closeReason}}, autoCloseAllowed, closeMergedWorktree))
+		printAutoClose(os.Stdout, autoCloseWorktrees(os.Stdout,
+			[]autoCloseCandidate{{wt, res.closeReason}},
+			autoCloseAllowed, autoCloseConfirm, closeMergedWorktree))
 	}
 
 	sprintOut, sprintActions, serr := planSprint(sprintRes, dryRun)
@@ -492,7 +493,8 @@ func fetchAll(dryRun bool, pushes *[]footersync.Push) error {
 				cands = append(cands, autoCloseCandidate{r.wt, r.out.closeReason})
 			}
 		}
-		printAutoClose(os.Stdout, autoCloseWorktrees(cands, autoCloseAllowed, closeMergedWorktree))
+		printAutoClose(os.Stdout, autoCloseWorktrees(os.Stdout, cands,
+			autoCloseAllowed, autoCloseConfirm, closeMergedWorktree))
 	}
 	sprintOut.flushLines()
 	if serr != nil {
@@ -944,28 +946,41 @@ func hasIssueURL(issues []plan.Issue, url string) bool {
 // It is a var so tests can stand in for the terminal check.
 var autoCloseAllowed = tty.Stdin
 
+// autoCloseConfirm asks before removing worktrees. It is a var so tests
+// can answer without a terminal.
+var autoCloseConfirm = confirm
+
 // autoCloseCandidate is a worktree whose PR merged or closed.
 type autoCloseCandidate struct {
 	wt     worktree
-	reason string
+	reason string // "merged" or "closed"
 }
 
 // autoCloseResult is what autoCloseWorktrees did.
 type autoCloseResult struct {
-	held   int     // candidates left in place: no terminal to allow it
-	failed []error // removals that failed, one per candidate
+	held     []autoCloseCandidate // left in place: no terminal to ask
+	declined []autoCloseCandidate // left in place: the user said no
+	failed   []error              // removals that failed, one per candidate
 }
 
-// autoCloseWorktrees removes each candidate with remove when allowed
-// reports a terminal. Otherwise it removes none and reports them held.
-func autoCloseWorktrees(cands []autoCloseCandidate, allowed func() bool,
+// autoCloseWorktrees lists cands on w, asks once, and removes each with
+// remove on a yes. Without a terminal it asks nothing and removes none.
+func autoCloseWorktrees(w io.Writer, cands []autoCloseCandidate,
+	allowed func() bool, ask func(string) bool,
 	remove func(worktree, string) error) autoCloseResult {
 	var res autoCloseResult
 	if len(cands) == 0 {
 		return res
 	}
 	if !allowed() {
-		res.held = len(cands)
+		res.held = cands
+		return res
+	}
+	for _, c := range cands {
+		fmt.Fprintf(w, "  %s  PR %s\n", c.wt, c.reason)
+	}
+	if !ask(fmt.Sprintf("rm %s?", plural(len(cands), "worktree"))) {
+		res.declined = cands
 		return res
 	}
 	for _, c := range cands {
@@ -979,10 +994,43 @@ func autoCloseWorktrees(cands []autoCloseCandidate, allowed func() bool,
 // printAutoClose warns about the worktrees auto-close left in place.
 func printAutoClose(w io.Writer, res autoCloseResult) {
 	warn := pterm.Warning.WithWriter(w)
-	if res.held > 0 {
-		warn.Printfln("non-tty prohibited from removing worktrees (%d merged left in place)", res.held)
+	if len(res.held) > 0 {
+		warn.Printfln("kept %s whose PRs closed (%s): no terminal to confirm rm",
+			plural(len(res.held), "worktree"), closeReasons(res.held))
+	}
+	if len(res.declined) > 0 {
+		pterm.Info.WithWriter(w).Printfln("kept %s",
+			plural(len(res.declined), "worktree"))
 	}
 	for _, err := range res.failed {
 		warn.Printfln("%v", err)
 	}
+}
+
+// closeReasons counts cands by reason, e.g. "2 merged, 1 unmerged".
+func closeReasons(cands []autoCloseCandidate) string {
+	var merged, unmerged int
+	for _, c := range cands {
+		if c.reason == "merged" {
+			merged++
+		} else {
+			unmerged++
+		}
+	}
+	var parts []string
+	if merged > 0 {
+		parts = append(parts, fmt.Sprintf("%d merged", merged))
+	}
+	if unmerged > 0 {
+		parts = append(parts, fmt.Sprintf("%d unmerged", unmerged))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// plural returns n and noun, adding an "s" unless n is 1.
+func plural(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
 }

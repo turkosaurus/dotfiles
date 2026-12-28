@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"os"
@@ -68,35 +69,59 @@ func TestFooterConfirmIgnoresYes(t *testing.T) {
 
 func TestAutoCloseGate(t *testing.T) {
 	cands := []autoCloseCandidate{
-		{wt: worktree{Path: "/w/a/one"}, reason: "merged"},
-		{wt: worktree{Path: "/w/a/two"}, reason: "closed"},
+		{wt: worktree{Repo: "a", Branch: "one"}, reason: "merged"},
+		{wt: worktree{Repo: "a", Branch: "two"}, reason: "closed"},
 	}
-	run := func(terminal bool, fail error) (autoCloseResult, []string) {
+	run := func(terminal, yes bool, fail error) (autoCloseResult, []string, string, string) {
 		var removed []string
+		var asked string
 		remove := func(wt worktree, reason string) error {
-			removed = append(removed, wt.Path+" "+reason)
+			removed = append(removed, wt.String()+" "+reason)
 			return fail
 		}
-		return autoCloseWorktrees(cands, func() bool { return terminal }, remove), removed
+		ask := func(msg string) bool { asked = msg; return yes }
+		var out bytes.Buffer
+		res := autoCloseWorktrees(&out, cands, func() bool { return terminal }, ask, remove)
+		return res, removed, asked, out.String()
 	}
 	t.Run("no terminal", func(t *testing.T) {
-		res, removed := run(false, nil)
+		res, removed, asked, _ := run(false, true, nil)
 		assert.Empty(t, removed)
-		assert.Equal(t, autoCloseResult{held: 2}, res)
+		assert.Empty(t, asked, "asked without a terminal")
+		assert.Equal(t, autoCloseResult{held: cands}, res)
 	})
-	t.Run("terminal", func(t *testing.T) {
-		res, removed := run(true, nil)
-		assert.Equal(t, []string{"/w/a/one merged", "/w/a/two closed"}, removed)
+	t.Run("yes", func(t *testing.T) {
+		res, removed, asked, out := run(true, true, nil)
+		assert.Equal(t, "rm 2 worktrees?", asked)
+		assert.Contains(t, out, "a:one  PR merged")
+		assert.Contains(t, out, "a:two  PR closed")
+		assert.Equal(t, []string{"a:one merged", "a:two closed"}, removed)
 		assert.Equal(t, autoCloseResult{}, res)
+	})
+	t.Run("no", func(t *testing.T) {
+		res, removed, _, _ := run(true, false, nil)
+		assert.Empty(t, removed)
+		assert.Equal(t, autoCloseResult{declined: cands}, res)
 	})
 	t.Run("removal fails", func(t *testing.T) {
 		boom := errors.New("dirty")
-		res, removed := run(true, boom)
+		res, removed, _, _ := run(true, true, boom)
 		assert.Len(t, removed, 2, "stopped after a failure")
 		if assert.Len(t, res.failed, 2) {
 			assert.ErrorIs(t, res.failed[0], boom)
 		}
 	})
+}
+
+func TestPrintAutoClose(t *testing.T) {
+	held := []autoCloseCandidate{{reason: "merged"}, {reason: "merged"}, {reason: "closed"}}
+	var out bytes.Buffer
+	printAutoClose(&out, autoCloseResult{held: held})
+	assert.Contains(t, out.String(),
+		"kept 3 worktrees whose PRs closed (2 merged, 1 unmerged): no terminal to confirm rm")
+	out.Reset()
+	printAutoClose(&out, autoCloseResult{declined: held[:1]})
+	assert.Contains(t, out.String(), "kept 1 worktree")
 }
 
 func TestSyncAllLeavesStubs(t *testing.T) {
