@@ -19,8 +19,8 @@ func runLegend(_ *legendCmd) error {
 		{stateOpen, "open"},
 		{stateWaiting, "waiting"},
 		{stateWorking, "working"},
-		{stateDone, "closed: PR merged or issue completed"},
-		{stateDropped, "closed: PR closed unmerged or issue not planned"},
+		{stateCompleted, "completed: PR merged or issue completed"},
+		{stateNotPlanned, "not planned: PR closed unmerged, issue not planned or duplicate"},
 		{stateBroken, "broken: .work/meta.toml won't parse"},
 		{stateUnknown, "unknown: no .work/meta.toml"},
 	} {

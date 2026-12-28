@@ -80,13 +80,13 @@ const (
 	iconWorktree = "\uf418" // nf-oct-git_branch
 	iconStub     = "\uf4e7" // nf-oct-issue_draft: issue stub, not started
 
-	iconStatusOpen    = "\uf4aa" // nf-oct-circle
-	iconStatusWaiting = "\uf28c" // nf-fa-pause_circle_o
-	iconStatusWorking = "\uf01d" // nf-fa-play_circle_o
-	iconStatusDone    = "\uf419" // nf-oct-git_merge: merged or completed
-	iconStatusDropped = "\uf4dc" // nf-oct-git_pull_request_closed
-	iconStatusBroken  = "\uf421" // nf-oct-alert
-	iconStatusUnknown = "\uf420" // nf-oct-question
+	iconStatusOpen       = "\uf4aa" // nf-oct-circle
+	iconStatusWaiting    = "\uf28c" // nf-fa-pause_circle_o
+	iconStatusWorking    = "\uf01d" // nf-fa-play_circle_o
+	iconStatusCompleted  = "\uf419" // nf-oct-git_merge: merged or completed
+	iconStatusNotPlanned = "\uf4dc" // nf-oct-git_pull_request_closed
+	iconStatusBroken     = "\uf421" // nf-oct-alert
+	iconStatusUnknown    = "\uf420" // nf-oct-question
 )
 
 // inventoryItem is a picker/list entry: a worktree or an issue stub
@@ -423,7 +423,7 @@ func truncateTableNames(rows pterm.TableData) {
 
 // row schema: [type_icon, status_icon, name, due]
 //   - type_icon: git-branch (worktree) or note (issue stub)
-//   - status_icon: nerd-font glyph for open/pending/done (· if unknown)
+//   - status_icon: nerd-font glyph for each state (see stateIcon)
 //   - name: the filterable column, parts joined by two spaces:
 //     stub     <repo>:<num>  <slug>  <issue title>
 //     worktree <repo>:<branch>  #<issue num>  <PR title, or plan title>

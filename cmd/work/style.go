@@ -9,8 +9,8 @@ import (
 )
 
 // Roles name what a color means. Callers pick a role, never a raw color,
-// so changing what "done" looks like is a one-line edit here.
-// Done and muted follow GitHub: purple for merged or completed,
+// so changing what "completed" looks like is a one-line edit here.
+// Completed and not planned follow GitHub: purple for merged or completed,
 // grey for closed without merging or not planned.
 var (
 	rolePlain     = pterm.NewStyle()                        // open: terminal default
@@ -18,14 +18,15 @@ var (
 	roleAttention = pterm.NewStyle(pterm.FgYellow)          // waiting, due soon, conflicts
 	roleDanger    = pterm.NewStyle(pterm.FgRed)             // broken plan
 	roleUrgent    = pterm.NewStyle(pterm.FgRed, pterm.Bold) // overdue
-	roleDone      = pterm.NewStyle(pterm.FgMagenta)         // merged, completed
-	roleMuted     = pterm.NewStyle(pterm.FgGray)            // dropped, unknown
+	roleCompleted = pterm.NewStyle(pterm.FgMagenta)         // merged, completed
+	roleMuted     = pterm.NewStyle(pterm.FgGray)            // not planned, unknown
 	roleWorktree  = pterm.NewStyle(pterm.FgBlue)            // worktree type icon
 	roleStub      = pterm.NewStyle(pterm.FgCyan)            // stub type icon
 )
 
 // state is how a plan reads at a glance: its status with closed split
-// into done and dropped, plus broken and unknown for unreadable plans.
+// into completed and not planned.
+// Broken and unknown cover plans that can't be read.
 type state int
 
 const (
@@ -34,13 +35,13 @@ const (
 	stateOpen
 	stateWaiting
 	stateWorking
-	stateDone
-	stateDropped
+	stateCompleted
+	stateNotPlanned
 )
 
-// planState returns p's state. A closed plan is dropped when its PRs
+// planState returns p's state. A closed plan is not planned when its PRs
 // closed without merging, or its closed issues were all not planned
-// or duplicates. Any other closed plan is done.
+// or duplicates. Any other closed plan is completed.
 func planState(p plan.Plan) state {
 	switch p.Status {
 	case plan.StatusOpen:
@@ -50,18 +51,18 @@ func planState(p plan.Plan) state {
 	case plan.StatusWorking:
 		return stateWorking
 	case plan.StatusClosed:
-		if dropped(p) {
-			return stateDropped
+		if notPlanned(p) {
+			return stateNotPlanned
 		}
-		return stateDone
+		return stateCompleted
 	}
 	return stateUnknown
 }
 
-// dropped reports whether closed plan p ended without its work landing.
+// notPlanned reports whether closed plan p ended without its work landing.
 // A merged PR wins over everything; a closed PR or issue reason decides
 // the rest.
-func dropped(p plan.Plan) bool {
+func notPlanned(p plan.Plan) bool {
 	var closedPR bool
 	for _, pr := range p.PRs {
 		switch strings.ToUpper(pr.State) {
@@ -79,7 +80,7 @@ func dropped(p plan.Plan) bool {
 		if !iss.Closed {
 			continue
 		}
-		if !issueDropped(iss) {
+		if !issueNotPlanned(iss) {
 			return false
 		}
 		found = true
@@ -87,9 +88,9 @@ func dropped(p plan.Plan) bool {
 	return found
 }
 
-// issueDropped reports whether iss was closed as not planned or a
+// issueNotPlanned reports whether iss was closed as not planned or a
 // duplicate. A closed issue with no recorded reason counts as completed.
-func issueDropped(iss plan.Issue) bool {
+func issueNotPlanned(iss plan.Issue) bool {
 	return iss.Closed && (iss.Reason == "not_planned" || iss.Reason == "duplicate")
 }
 
@@ -102,9 +103,9 @@ func stateStyle(s state) *pterm.Style {
 		return roleAttention
 	case stateWorking:
 		return roleActive
-	case stateDone:
-		return roleDone
-	case stateDropped, stateUnknown:
+	case stateCompleted:
+		return roleCompleted
+	case stateNotPlanned, stateUnknown:
 		return roleMuted
 	}
 	return rolePlain
@@ -121,10 +122,10 @@ func stateIcon(s state) string {
 		return iconStatusWaiting
 	case stateWorking:
 		return iconStatusWorking
-	case stateDone:
-		return iconStatusDone
-	case stateDropped:
-		return iconStatusDropped
+	case stateCompleted:
+		return iconStatusCompleted
+	case stateNotPlanned:
+		return iconStatusNotPlanned
 	}
 	return iconStatusUnknown
 }
@@ -159,15 +160,15 @@ func dueStyle(due time.Time) *pterm.Style {
 	return nil
 }
 
-// issueStyle returns the role for an issue: done or muted once closed,
+// issueStyle returns the role for an issue: completed or muted once closed,
 // else from its project column. Columns are free-form on GitHub, so
 // common labels are matched case-insensitively.
 func issueStyle(iss plan.Issue) *pterm.Style {
 	if iss.Closed {
-		if issueDropped(iss) {
+		if issueNotPlanned(iss) {
 			return roleMuted
 		}
-		return roleDone
+		return roleCompleted
 	}
 	switch strings.ToLower(iss.Project.Status) {
 	case "in progress", "in review", "working":
@@ -175,17 +176,17 @@ func issueStyle(iss plan.Issue) *pterm.Style {
 	case "waiting", "blocked", "on hold":
 		return roleAttention
 	case "done", "closed":
-		return roleDone
+		return roleCompleted
 	}
 	return rolePlain
 }
 
-// prStyle returns the role for a PR: done when merged, muted when
+// prStyle returns the role for a PR: completed when merged, muted when
 // closed unmerged, else from whether it can merge.
 func prStyle(pr plan.PR) *pterm.Style {
 	switch strings.ToUpper(pr.State) {
 	case "MERGED":
-		return roleDone
+		return roleCompleted
 	case "CLOSED":
 		return roleMuted
 	}
