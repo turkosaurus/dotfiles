@@ -140,15 +140,16 @@ func typeStyle(it inventoryItem) *pterm.Style {
 }
 
 // dueStyle colors the due-date cell by urgency. Returns nil when the
-// due date is missing or comfortably far out, so the caller can fall
-// back to the row's state color.
+// due date is comfortably far out, so the caller can fall back to the
+// row's state color.
 //
+//	no due date          → muted
 //	overdue (past)       → urgent
 //	due today / tomorrow → attention
 //	≥ 2 days out         → nil (caller's default)
 func dueStyle(due time.Time) *pterm.Style {
 	if due.IsZero() {
-		return nil
+		return roleMuted
 	}
 	d := time.Until(due)
 	if d < 0 {

@@ -37,20 +37,25 @@ func TestInventoryRows(t *testing.T) {
 	})
 	noPR := filepath.Join(w, "cloud", "chore")
 	plantest.WriteMeta(t, noPR, plan.Plan{Title: "chore title", Status: plan.StatusOpen})
+	seeded := filepath.Join(w, "cloud", "seeded")
+	plantest.WriteMeta(t, seeded, plan.Plan{Title: "seeded", Status: plan.StatusOpen})
 
 	items := expandPRs([]inventoryItem{
 		{Worktree: &worktree{Path: filepath.Join(w, "engineering", "4400"),
 			Repo: "engineering", Branch: "4400", Stub: true}, PRIndex: -1},
 		{Worktree: &worktree{Path: twoPRs, Repo: "cloud", Branch: "probe"}, PRIndex: -1},
 		{Worktree: &worktree{Path: noPR, Repo: "cloud", Branch: "chore"}, PRIndex: -1},
+		{Worktree: &worktree{Path: seeded, Repo: "cloud", Branch: "seeded"}, PRIndex: -1},
 	})
 	want := []struct {
 		icon, name, path string
 	}{
 		{iconStub, "engineering:4400  probe  Staging returns 419", filepath.Join(w, "engineering", "4400")},
-		{iconWorktree, "cloud:probe  #4400  Add probe", twoPRs},
-		{iconWorktree, "cloud:probe  #4400  Retry probe", twoPRs},
+		{iconWorktree, "cloud:probe  #4400  [#1] Add probe", twoPRs},
+		{iconWorktree, "cloud:probe  #4400  [#2] Retry probe", twoPRs},
 		{iconWorktree, "cloud:chore  chore title", noPR},
+		// A plan titled after its branch shows the branch once.
+		{iconWorktree, "cloud:seeded", seeded},
 	}
 	require.Len(t, items, len(want))
 	for i, wt := range want {
