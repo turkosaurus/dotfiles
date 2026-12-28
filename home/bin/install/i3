@@ -2,9 +2,9 @@
 
 case "$(uname -s)" in
 Linux)
-	# dmenu for $mod+d, i3status for the bar, x11-xkb-utils for the
-	# setxkbmap call that keeps caps lock as escape.
-	pkgs=(i3 i3status dmenu x11-xkb-utils)
+	# dmenu for $mod+d, i3status for the bar. Caps and Esc come from
+	# keyd (bin/install/keyd), not xkb.
+	pkgs=(i3 i3status dmenu)
 
 	if (( $(id -u) == 0 )); then
 		sudo=""

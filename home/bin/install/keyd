@@ -46,7 +46,7 @@ Linux)
 			|| echo "warn: could not reset GNOME xkb-options" >&2
 	fi
 
-	echo "note: caps lock is esc, esc is caps lock (see etc/keyd/default.conf)"
+	echo "note: caps is esc on tap, hyper on hold; esc is caps lock"
 	;;
 *)
 	echo "skipping keyd: Linux only"
