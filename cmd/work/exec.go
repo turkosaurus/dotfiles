@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"time"
@@ -59,6 +61,12 @@ func runExec(c *execCmd) error {
 		TTY:   tty.Stdin(),
 		Color: term.IsTerminal(int(os.Stdout.Fd())) && os.Getenv("NO_COLOR") == "",
 	}
+	// Page a tall script only when a human reads it at a terminal.
+	if con.TTY && term.IsTerminal(int(os.Stdout.Fd())) {
+		if _, h, err := term.GetSize(int(os.Stdout.Fd())); err == nil {
+			con.Height, con.Page = h, page
+		}
+	}
 	code, err := job.Exec(cwd, c.Job, c.DryRun, con)
 	if err != nil {
 		return fmt.Errorf("exec: %w", err)
@@ -84,4 +92,25 @@ func newestFirst(dir string, jobs []string) []string {
 		return mtime[b].Compare(mtime[a])
 	})
 	return out
+}
+
+// page shows listing in $PAGER (default less), run through sh as git
+// does. LESS defaults to FRX: color passes through, and the listing stays
+// on screen after quitting, above the Run? prompt.
+func page(listing []byte) error {
+	pager := os.Getenv("PAGER")
+	if pager == "" {
+		pager = "less"
+	}
+	cmd := exec.Command("sh", "-c", pager)
+	cmd.Stdin = bytes.NewReader(listing)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	cmd.Env = os.Environ()
+	if _, ok := os.LookupEnv("LESS"); !ok {
+		cmd.Env = append(cmd.Env, "LESS=FRX")
+	}
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("pager %q: %w", pager, err)
+	}
+	return nil
 }
