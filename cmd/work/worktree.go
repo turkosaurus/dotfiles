@@ -56,11 +56,11 @@ func listWorktrees() ([]worktree, error) {
 			continue
 		}
 		taskRoot := path.Join(defaultWorkDir, plan.LegacyTaskDir)
-		if strings.HasPrefix(dir, taskRoot+"/") || dir == taskRoot {
+		if _, ok := plan.Subpath(taskRoot, dir); ok {
 			continue
 		}
-		rel := strings.TrimPrefix(dir, defaultWorkDir+"/")
-		if strings.Count(rel, "/") < 1 {
+		rel, ok := plan.Subpath(defaultWorkDir, dir)
+		if !ok || strings.Count(rel, "/") < 1 {
 			continue
 		}
 		if strings.HasPrefix(rel, ".") || strings.HasPrefix(path.Base(dir), ".") {
@@ -76,7 +76,7 @@ func listWorktrees() ([]worktree, error) {
 		wg.Add(1)
 		go func(i int, c candidate) {
 			defer wg.Done()
-			rel := strings.TrimPrefix(c.dir, defaultWorkDir+"/")
+			rel, _ := plan.Subpath(defaultWorkDir, c.dir)
 			parts := strings.SplitN(rel, "/", 2)
 			wt := worktree{Path: c.dir, Repo: parts[0], Branch: parts[1]}
 			if b, err := exec.Command("git", "-C", c.dir, "symbolic-ref", "--short", "HEAD").Output(); err == nil {
@@ -232,8 +232,7 @@ func currentRepoName() (string, error) {
 		return "", err
 	}
 	// If we're inside ~/w/<repo>/<branch>, use <repo>.
-	if strings.HasPrefix(root, defaultWorkDir+"/") {
-		rel := strings.TrimPrefix(root, defaultWorkDir+"/")
+	if rel, ok := plan.Subpath(defaultWorkDir, root); ok && rel != "." {
 		parts := strings.SplitN(rel, "/", 2)
 		return parts[0], nil
 	}

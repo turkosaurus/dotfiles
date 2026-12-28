@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/pelletier/go-toml/v2"
@@ -390,17 +391,28 @@ func attachReview(p *Plan, reviewPath string) error {
 // There is no inverse helper: Read overrides `p.Path` from the file's
 // on-disk location, so callers never see the stored relative form in memory.
 func relToWork(p string) string {
-	if WorkDir == "" {
-		return p
-	}
-	prefix := WorkDir + "/"
-	if p == WorkDir {
-		return "."
-	}
-	if len(p) > len(prefix) && p[:len(prefix)] == prefix {
-		return p[len(prefix):]
+	if rel, ok := Subpath(WorkDir, p); ok {
+		return rel
 	}
 	return p
+}
+
+// Subpath returns p relative to root when p is root or lies beneath it.
+// The result is "." when p is root itself.
+// ok is false when root is empty or p is outside root.
+func Subpath(root, p string) (rel string, ok bool) {
+	if root == "" {
+		return "", false
+	}
+	rel, err := filepath.Rel(root, p)
+	if err != nil {
+		return "", false
+	}
+	up := ".." + string(filepath.Separator)
+	if rel == ".." || strings.HasPrefix(rel, up) {
+		return "", false
+	}
+	return rel, true
 }
 
 // Write writes p to p.Path, splitting review comments into review.toml

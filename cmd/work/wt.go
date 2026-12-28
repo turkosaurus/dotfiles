@@ -115,8 +115,8 @@ func cwdRepoName() string {
 	if err != nil {
 		cwd = os.Getenv("PWD")
 	}
-	rel, ok := strings.CutPrefix(cwd, defaultWorkDir+"/")
-	if !ok {
+	rel, ok := plan.Subpath(defaultWorkDir, cwd)
+	if !ok || rel == "." {
 		return ""
 	}
 	repo := strings.SplitN(rel, "/", 2)[0]

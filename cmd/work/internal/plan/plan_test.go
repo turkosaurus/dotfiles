@@ -410,3 +410,24 @@ func TestWritePlanKeepsMode(t *testing.T) {
 		assert.Len(t, entries, 1, ".work holds %v; want only meta.toml", entries)
 	}
 }
+
+func TestSubpath(t *testing.T) {
+	tests := []struct {
+		root, p string
+		rel     string
+		ok      bool
+	}{
+		{"/w", "/w/r/b", "r/b", true},
+		{"/w", "/w", ".", true},
+		{"/w/", "/w/r", "r", true},
+		{"/w", "/wx/r", "", false},
+		{"/w", "/elsewhere", "", false},
+		{"/w", "/w/../x", "", false},
+		{"", "/w/r", "", false},
+	}
+	for _, tt := range tests {
+		rel, ok := plan.Subpath(tt.root, tt.p)
+		assert.Equal(t, tt.ok, ok, "%s in %s", tt.p, tt.root)
+		assert.Equal(t, tt.rel, rel, "%s in %s", tt.p, tt.root)
+	}
+}

@@ -211,8 +211,8 @@ func StubIssue(iss Issue) Issue {
 // RelPath returns dir relative to ~/w (falls back to dir if it's
 // outside).
 func RelPath(dir string) string {
-	if strings.HasPrefix(dir, WorkDir+"/") {
-		return strings.TrimPrefix(dir, WorkDir+"/")
+	if rel, ok := Subpath(WorkDir, dir); ok && rel != "." {
+		return rel
 	}
 	return dir
 }

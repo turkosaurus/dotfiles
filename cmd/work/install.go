@@ -83,10 +83,11 @@ func renderShim(binaryPath string) string {
 // call restores $HOME at read time. Paths outside $HOME pass through.
 func portablePath(p string) string {
 	home := os.Getenv("HOME")
-	if home == "" || !strings.HasPrefix(p, home+"/") {
+	rel, ok := plan.Subpath(home, p)
+	if !ok || rel == "." {
 		return p
 	}
-	return "$HOME" + strings.TrimPrefix(p, home)
+	return path.Join("$HOME", rel)
 }
 
 // runInstall performs (in order):

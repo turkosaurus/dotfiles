@@ -230,7 +230,7 @@ func currentWorktree() (worktree, error) {
 	if err != nil {
 		return worktree{}, err
 	}
-	if !strings.HasPrefix(cwd+"/", defaultWorkDir+"/") {
+	if _, ok := plan.Subpath(defaultWorkDir, cwd); !ok {
 		return worktree{}, fmt.Errorf("not inside a worktree under %s", defaultWorkDir)
 	}
 	wts, err := listWorktrees()
@@ -238,7 +238,7 @@ func currentWorktree() (worktree, error) {
 		return worktree{}, err
 	}
 	for _, w := range wts {
-		if cwd == w.Path || strings.HasPrefix(cwd+"/", w.Path+"/") {
+		if _, ok := plan.Subpath(w.Path, cwd); ok {
 			return w, nil
 		}
 	}
