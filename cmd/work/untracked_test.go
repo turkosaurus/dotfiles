@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -31,6 +32,18 @@ func TestUntrackedPRs(t *testing.T) {
 	assert.Equal(t, 1, calls, "lookups")
 	// The tracked PR and the one with an unsafe URL are left out.
 	assert.Equal(t, []string{other}, got)
+
+	// A worktree on the PR's branch tracks it, even with no plan file.
+	// A same-named branch in another repo does not.
+	require.NoError(t, os.MkdirAll(filepath.Join(w, "Cloud", "tidy"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(w, "lab", "wg"), 0o755))
+	wg := "https://github.com/o/cloud/pull/15"
+	openPRsLookup = func() ([]gh.PRRef, error) {
+		return []gh.PRRef{{URL: other, HeadRefName: "tidy"}, {URL: wg, HeadRefName: "wg"}}, nil
+	}
+	got, err = untrackedPRs()
+	require.NoError(t, err)
+	assert.Equal(t, []string{wg}, got)
 
 	limited := errors.New("rate limited")
 	openPRsLookup = func() ([]gh.PRRef, error) { return nil, limited }

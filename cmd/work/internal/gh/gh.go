@@ -113,10 +113,11 @@ func query(name string) string {
 // IssueRef, it is never persisted to TOML; it only resolves linkage
 // during sync.
 type PRRef struct {
-	Number  int
-	Title   string
-	URL     string
-	IsDraft bool
+	Number      int
+	Title       string
+	URL         string
+	IsDraft     bool
+	HeadRefName string // set by OpenPRs only
 }
 
 // IssueRef is an issue as a PR links it.

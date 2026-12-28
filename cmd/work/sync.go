@@ -346,6 +346,7 @@ func fetchAll(dryRun bool, pushes *[]footersync.Push) error {
 	// husk doesn't fail every run.
 	live := wts[:0]
 	var stubs []string
+	var unmigrated int
 	for _, wt := range wts {
 		// Issue stubs have no git by design: not husks, no PR to refresh.
 		// Their footers sync below with everyone else's.
@@ -354,7 +355,7 @@ func fetchAll(dryRun bool, pushes *[]footersync.Push) error {
 			continue
 		}
 		if wt.Unmigrated {
-			pterm.Warning.Printfln("skipping %s: %v", wt, plan.ErrUnmigrated)
+			unmigrated++
 			continue
 		}
 		if !isGitWorktree(wt.Path) {
@@ -374,6 +375,10 @@ func fetchAll(dryRun bool, pushes *[]footersync.Push) error {
 			continue
 		}
 		live = append(live, wt)
+	}
+	if unmigrated > 0 {
+		pterm.Warning.Printfln("skipping %s: %v (work validate -a lists them)",
+			plural(unmigrated, "worktree"), plan.ErrUnmigrated)
 	}
 	wts = live
 	if len(wts) == 0 {

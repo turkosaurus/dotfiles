@@ -15,9 +15,12 @@ import (
 // a fake.
 var openPRsLookup = gh.OpenPRs
 
-// untrackedPRs returns the URLs of the user's open PRs that no plan
-// under ~/w holds. Only plain PR URLs are returned, since they are
-// printed.
+// untrackedPRs returns the URLs of the user's open PRs that have no
+// worktree. A PR is tracked when a plan under ~/w holds its URL, or a
+// worktree is checked out on its branch in a repo of the same name.
+// The branch match covers plans that have not recorded their PR yet,
+// including unmigrated ones. Only plain PR URLs are returned, since
+// they are printed.
 func untrackedPRs() ([]string, error) {
 	prs, err := openPRsLookup()
 	if err != nil {
@@ -27,15 +30,35 @@ func untrackedPRs() ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open prs: %w", err)
 	}
+	wts, err := listWorktrees()
+	if err != nil {
+		return nil, fmt.Errorf("open prs: %w", err)
+	}
+	branches := map[string]bool{}
+	for _, wt := range wts {
+		if !wt.Stub {
+			branches[branchKey(wt.Repo, wt.Branch)] = true
+		}
+	}
 	var urls []string
 	for _, pr := range prs {
 		url := strings.TrimSuffix(pr.URL, "/")
 		if !gh.PRURLRe.MatchString(url) || slices.Contains(tracked, url) || slices.Contains(urls, url) {
 			continue
 		}
+		if _, repo, _, err := gh.ParseURL(url); err == nil &&
+			branches[branchKey(repo, pr.HeadRefName)] {
+			continue
+		}
 		urls = append(urls, url)
 	}
 	return urls, nil
+}
+
+// branchKey identifies a branch within a repo. Repo names compare
+// case-insensitively, as GitHub's do.
+func branchKey(repo, branch string) string {
+	return strings.ToLower(repo) + "\x00" + branch
 }
 
 // reportUntrackedPRs lists the user's untracked open PRs as
