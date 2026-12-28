@@ -7,9 +7,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/pterm/pterm"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -208,4 +210,31 @@ func TestSyncRootPutDuringFetch(t *testing.T) {
 	pr := plan.PRByURL(back, fsPR)
 	assert.Equal(t, "probe", pr.Title, "sync not applied")
 	assert.Equal(t, plan.StatusWorking, back.Status, "sync not applied")
+}
+
+func TestPrintFooterReportLevels(t *testing.T) {
+	t.Cleanup(func() { syncErrors = 0 })
+	tests := []struct {
+		kind  footersync.Kind
+		level pterm.PrefixPrinter
+		err   bool
+	}{
+		{footersync.Pushed, pterm.Success, false},
+		{footersync.Pulled, pterm.Success, false},
+		{footersync.Drift, pterm.Warning, false},
+		{footersync.MergedOpen, pterm.Warning, false},
+		{footersync.Closable, pterm.Info, false},
+		{footersync.Conflict, pterm.Error, true},
+		{footersync.Aborted, pterm.Error, true},
+		{footersync.Failed, pterm.Error, true},
+	}
+	for _, tt := range tests {
+		syncErrors = 0
+		var out bytes.Buffer
+		printFooterReport(&out, footersync.Report{Outcomes: []footersync.Outcome{
+			{Kind: tt.kind, URL: "https://github.com/o/r/pull/1", Reason: "why"}}})
+		label := strings.TrimSpace(tt.level.Prefix.Text)
+		assert.Contains(t, out.String(), label, "kind %d", tt.kind)
+		assert.Equal(t, tt.err, syncErrors == 1, "kind %d counted", tt.kind)
+	}
 }

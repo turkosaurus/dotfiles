@@ -72,7 +72,7 @@ func reportUntrackedPRs(w io.Writer) {
 	if len(urls) == 0 {
 		return
 	}
-	fmt.Fprintf(w, "open PRs with no worktree:\n")
+	pterm.Info.WithWriter(w).Println("open PRs with no worktree:")
 	for _, url := range urls {
 		fmt.Fprintf(w, "  work new %s\n", url)
 	}

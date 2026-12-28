@@ -45,13 +45,27 @@ func runSprintOnly(dryRun bool) error {
 // footer updates (see footersync.Syncer.Offer). When it cannot ask (no terminal, or
 // --yes) it warns, writes nothing to GitHub, and still succeeds.
 func runSync(c *syncCmd) error {
+	syncErrors = 0
 	pushes, err := fetch(c.All, c.DryRun)
 	rep, uerr := footerSyncer(os.Stdout).Offer(footersync.Live(pushes), tty.Stdin(), confirmYes)
 	printFooterReport(os.Stdout, rep)
 	if uerr != nil {
-		pterm.Warning.Printfln("%v", uerr)
+		printSyncError(os.Stdout, "%v", uerr)
+	}
+	if err == nil && syncErrors > 0 {
+		return errPrinted
 	}
 	return err
+}
+
+// syncErrors counts the per-item failures a sync printed as ERROR while
+// carrying on with the rest, so runSync can still exit non-zero.
+var syncErrors int
+
+// printSyncError prints one per-item failure as ERROR and counts it.
+func printSyncError(w io.Writer, format string, args ...any) {
+	syncErrors++
+	pterm.Error.WithWriter(w).Printfln(format, args...)
 }
 
 // fetch refreshes the current worktree or stub, or with all every one,
@@ -87,7 +101,7 @@ func fetchOne(dryRun bool, pushes *[]footersync.Push) error {
 			ps, rep, err := footerSyncer(os.Stdout).Fetch([]string{wt.Path}, nil)
 			printFooterReport(os.Stdout, rep)
 			if err != nil {
-				pterm.Warning.Printfln("footers %s: %v", wt, err)
+				printSyncError(os.Stdout, "footers %s: %v", wt, err)
 			}
 			*pushes = append(*pushes, ps...)
 		}
@@ -166,7 +180,7 @@ func fetchOne(dryRun bool, pushes *[]footersync.Push) error {
 		ps, rep, err := footerSyncer(os.Stdout).Fetch([]string{wt.Path}, res.issues)
 		printFooterReport(os.Stdout, rep)
 		if err != nil {
-			pterm.Warning.Printfln("footers %s: %v", wt, err)
+			printSyncError(os.Stdout, "footers %s: %v", wt, err)
 		}
 		*pushes = append(*pushes, ps...)
 	}
@@ -484,7 +498,7 @@ func fetchAll(dryRun bool, pushes *[]footersync.Push) error {
 		ps, rep, err := footerSyncer(os.Stdout).Fetch(dirs, fetched)
 		printFooterReport(os.Stdout, rep)
 		if err != nil {
-			pterm.Warning.Printfln("%v", err)
+			printSyncError(os.Stdout, "%v", err)
 		}
 		*pushes = append(*pushes, ps...)
 	}
@@ -672,7 +686,17 @@ func footerSyncer(w io.Writer) footersync.Syncer {
 // so it is escaped (see tty.Escape).
 func printFooterReport(w io.Writer, rep footersync.Report) {
 	for _, o := range rep.Outcomes {
-		fmt.Fprintln(w, tty.Escape(footerLine(o)))
+		line := tty.Escape(footerLine(o))
+		switch o.Kind {
+		case footersync.Conflict, footersync.Aborted, footersync.Failed:
+			printSyncError(w, "%s", line)
+		case footersync.Drift, footersync.MergedOpen:
+			pterm.Warning.WithWriter(w).Println(line)
+		case footersync.Closable:
+			pterm.Info.WithWriter(w).Println(line)
+		default:
+			pterm.Success.WithWriter(w).Println(line)
+		}
 	}
 	warn := pterm.Warning.WithWriter(w)
 	switch rep.Held {
@@ -681,7 +705,7 @@ func printFooterReport(w io.Writer, rep footersync.Report) {
 	case footersync.YesFlag:
 		warn.Printfln("--yes cannot approve github updates (%d pending)", rep.Pending)
 	case footersync.Declined:
-		fmt.Fprintf(w, "update declined (%d pending)\n", rep.Pending)
+		pterm.Info.WithWriter(w).Printfln("update declined (%d pending)", rep.Pending)
 	}
 }
 
@@ -997,7 +1021,8 @@ func autoCloseWorktrees(w io.Writer, cands []autoCloseCandidate,
 	return res
 }
 
-// printAutoClose warns about the worktrees auto-close left in place.
+// printAutoClose reports the worktrees auto-close left in place,
+// and any removal that failed.
 func printAutoClose(w io.Writer, res autoCloseResult) {
 	warn := pterm.Warning.WithWriter(w)
 	if len(res.held) > 0 {
@@ -1009,7 +1034,7 @@ func printAutoClose(w io.Writer, res autoCloseResult) {
 			plural(len(res.declined), "worktree"))
 	}
 	for _, err := range res.failed {
-		warn.Printfln("%v", err)
+		printSyncError(w, "%v", err)
 	}
 }
 
