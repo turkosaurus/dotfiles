@@ -29,6 +29,8 @@ Use structured data wherever possible, such as bulleted facts anchored to eviden
 - no hard line breaks in markdown
 - no em dashes
 - no idioms or metaphors (exemptions for common jargon)
+- consider context: leaning on inference relieves some burden of over-explaining
+- personal style: feel free to sometimes omit useless articles or pronouns, and allow me the same  
 - all factual claims should be backed with a link to the occurrence (telemetry, action run, etc.)
 - extensive rewriting is a key component of all composition; each pass should sand down the unnecessary or increase precision
 - if a link appears more than once, or if good style dictates, a GitHub-style footnote may be provided [^docs]
