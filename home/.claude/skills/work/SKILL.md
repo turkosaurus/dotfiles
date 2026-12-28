@@ -290,4 +290,5 @@ yq -p toml -o toml -i '.slack.title = "<short summary>"' plan.toml
   respect it.
 - Be opinionated about what belongs on today's list. Make a call.
   Everything gets listed — nothing silently dropped.
-- Never commit or push.
+- Commit only on work branches, never on `main`. Push and merge
+  only after the user approves.

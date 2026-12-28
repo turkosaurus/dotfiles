@@ -13,7 +13,7 @@ Apply durable, machine-portable configuration changes to `~/dotfiles`. The dotfi
 
 ## Hard rules
 
-- **Never commit or push.** Stage changes; the user reviews and commits.
+- **Commit on work branches, never on `main`.** Push and merge only after the user approves the permission prompt.
 - **Always edit files under `~/dotfiles/home/`, never the symlinks under `$HOME`.** The targets in `$HOME` are symlinks back to `~/dotfiles/home/...` — editing the symlink works, but is confusing. Edit the source directly.
 - **`settings.base.json` is the durable file.** `settings.json` is untracked and machine-local: the `claude` wrapper (`home/bin/claude`) seeds it from base and re-applies base's keys on every launch, keeping harness-written prefs like `model` and `theme`. Edit `settings.base.json`; a key the wrapper should enforce also goes in its merge list.
 - **Run `dotsync -lv` after every change** so symlinks are refreshed locally without pulling remote.
@@ -96,6 +96,6 @@ When adding a skill to `home/.claude/skills/<name>/`:
 ## What NOT to do
 
 - Don't edit `~/.claude/settings.json` directly (it's untracked, and the wrapper overwrites base's keys on every launch).
-- Don't `git commit` or `git push` in `~/dotfiles`. Stop after staging/showing the diff.
+- Don't commit to `main` in `~/dotfiles`; branch first (a worktree under `~/w/dotfiles/`). Don't push or merge without the user's approval.
 - Don't add broad permissions like `Bash(*)` or `Bash(gh:*)` — prefer narrow patterns or a wrapper script.
 - Don't create a new file when an existing one already covers the concern.
