@@ -134,4 +134,74 @@ for entry in $(find "$DOTFILES_DIR/home" -mindepth 1); do
     fi
 done
 
+# merge_claude_settings applies the tracked settings.base.json to the
+# live settings.json that Claude Code reads and writes. Keys Claude Code
+# sets for itself (model and the like) are kept; everything the base
+# defines is enforced. settings.json is untracked because Claude Code
+# rewrites it, so this merge is how base edits take effect.
+merge_claude_settings () {
+    local base="$HOME/.claude/settings.base.json"
+    local live="$HOME/.claude/settings.json"
+    local tmp
+
+    if [[ ! -f "$base" ]]; then
+        debug "no $base; skipping claude settings merge"
+        return 0
+    fi
+
+    # A link left over from when settings.json was tracked dangles once
+    # the repo copy is gone, and cp cannot write through it.
+    if [[ -L "$live" && ! -e "$live" ]]; then
+        warn "replacing dangling $live; reseeding from base"
+        if ! rm -f "$live"; then
+            error "cannot remove dangling $live"
+            return 1
+        fi
+    fi
+
+    if [[ ! -f "$live" ]]; then
+        if ! cp "$base" "$live"; then
+            error "cannot seed $live from base"
+            return 1
+        fi
+        debug "seeded: $live"
+    fi
+
+    if ! tmp=$(mktemp "${TMPDIR:-/tmp}/claude-settings.XXXXXX"); then
+        error "cannot create temp file for claude settings"
+        return 1
+    fi
+    # + replaces each listed key whole (* would keep entries the base
+    # has since removed, like a retired hook).
+    if ! jq -s '.[0] + {
+        attribution:            .[1].attribution,
+        env:                    .[1].env,
+        permissions:            .[1].permissions,
+        hooks:                  .[1].hooks,
+        enabledPlugins:         .[1].enabledPlugins,
+        spinnerVerbs:           .[1].spinnerVerbs,
+        effortLevel:            .[1].effortLevel,
+        statusLine:             .[1].statusLine,
+        sandbox:                .[1].sandbox,
+        mcpServers:             .[1].mcpServers,
+        extraKnownMarketplaces: .[1].extraKnownMarketplaces
+    }' "$live" "$base" >"$tmp"; then
+        rm -f "$tmp"
+        error "claude settings merge failed; $live left as it was"
+        return 1
+    fi
+    # cp writes through a symlinked settings.json instead of replacing it.
+    if ! cp "$tmp" "$live"; then
+        rm -f "$tmp"
+        error "cannot write $live"
+        return 1
+    fi
+    rm -f "$tmp"
+    debug "merged: $base into $live"
+}
+
+if ! merge_claude_settings; then
+    exit 1
+fi
+
 debug "dotfiles synced"
