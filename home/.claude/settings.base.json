@@ -127,7 +127,13 @@
       "Read(**/*.pem)",
       "Read(* terraform*)",
       "Bash(work exec)",
-      "Bash(work exec *)"
+      "Bash(work exec *)",
+      "Bash(work *--yes*)",
+      "Bash(work *-y*)",
+      "Bash(work *-ay*)",
+      "Bash(work *-ya*)",
+      "Bash(work *-ny*)",
+      "Bash(work *-yn*)"
     ],
     "ask": [
       "Bash(git push:*)",
