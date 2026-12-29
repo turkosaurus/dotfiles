@@ -410,14 +410,14 @@ func TestRunColorsTerminalNotLog(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "j.log")
 	var out bytes.Buffer
-	src := []byte(shebangLine + `printf '%s\n' "${CLICOLOR_FORCE:-unset}"; printf '\e[31mred\e[0m\n'` + "\n")
+	src := []byte(shebangLine + `printf '%s %s\n' "${WORK_COLOR:-unset}" "${CLICOLOR_FORCE:-unset}"; printf '\e[31mred\e[0m\n'` + "\n")
 	code, err := run("j.sh", src, logPath, nil, &out, true)
 	require.NoError(t, err)
 	require.Equal(t, 0, code)
-	assert.Equal(t, "1\n\x1b[31mred\x1b[0m\n", out.String(), "terminal")
+	assert.Equal(t, "1 unset\n\x1b[31mred\x1b[0m\n", out.String(), "terminal")
 	got, err := os.ReadFile(logPath)
 	require.NoError(t, err)
-	assert.Equal(t, "1\nred\n", string(got), "log")
+	assert.Equal(t, "1 unset\nred\n", string(got), "log")
 
 	out.Reset()
 	_, err = run("j.sh", src, filepath.Join(dir, "k.log"), nil, &out, false)
@@ -454,4 +454,26 @@ func TestExecPagesTallScript(t *testing.T) {
 	_, err = Exec(dir, "j", true, con)
 	require.NoError(t, err)
 	assert.Contains(t, out.String(), "10  echo hi", "no pager: want inline")
+}
+
+func TestPlainWriterStripsCharsetSequence(t *testing.T) {
+	var b strings.Builder
+	p := &plainWriter{w: &b}
+	// tput sgr0 on many terminals: ESC ( B ESC [ m
+	_, err := p.Write([]byte("a\x1b(B\x1b[mb\n"))
+	require.NoError(t, err)
+	assert.Equal(t, "ab\n", b.String())
+}
+
+// TestExecFallsBackWhenPagerFails checks that a broken pager still
+// leaves the script on screen, so the job can be reviewed and run.
+func TestExecFallsBackWhenPagerFails(t *testing.T) {
+	dir := jobDir(t, shebangLine+strings.Repeat("echo hi\n", 9))
+	var out, errOut bytes.Buffer
+	broken := func([]byte) error { return errors.New(`pager "less": exit status 127`) }
+	con := Console{In: strings.NewReader(""), Out: &out, Err: &errOut, Height: 6, Page: broken}
+	_, err := Exec(dir, "j", true, con)
+	require.NoError(t, err)
+	assert.Contains(t, out.String(), "10  echo hi", "listing not shown inline")
+	assert.Contains(t, errOut.String(), "showing the script inline")
 }

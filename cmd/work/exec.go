@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"time"
@@ -109,6 +110,10 @@ func page(listing []byte) error {
 	if _, ok := os.LookupEnv("LESS"); !ok {
 		cmd.Env = append(cmd.Env, "LESS=FRX")
 	}
+	// The pager handles Ctrl-C itself; work waits for it, as git does,
+	// rather than dying and leaving the pager fighting the shell.
+	signal.Ignore(os.Interrupt)
+	defer signal.Reset(os.Interrupt)
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("pager %q: %w", pager, err)
 	}
