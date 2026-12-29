@@ -1,6 +1,6 @@
 ---
 name: pr-review
-description: Address unresolved PR review comments — reads plan.toml (populated by `work sync`), plans fixes, implements them, and resolves threads
+description: Address unresolved PR review comments — reads .work/review.toml (populated by `work sync`), plans fixes, implements them, and resolves threads
 user-invocable: true
 disable-model-invocation: true
 allowed-tools: Bash(work *), Bash(gh pr view:*), Bash(gh-pr-thread-resolve:*), Read, Grep, Glob, Edit, Write, AskUserQuestion
@@ -10,8 +10,9 @@ argument-hint: [pr-number]
 # PR Review
 
 Address unresolved PR review comments in one conversation with three stops. The
-canonical source for unresolved comments is `plan.toml`'s `[[pr.comment]]`
-array, populated by `work sync`.
+canonical source for unresolved comments is the worktree's
+`.work/review.toml` `[[pr.comment]]` array, populated by `work sync`.
+Read them with `work meta get` rather than opening the file.
 
 ## Input
 
@@ -19,20 +20,22 @@ array, populated by `work sync`.
 common case:
 
 - If no arg: the current worktree's PR is used. Run `work sync` first to refresh.
-- If a number is given: locate the worktree that has that PR in its `plan.toml`.
+- If a number is given: locate the worktree that has that PR in its plan
+  (`work list` shows one row per PR).
 
 ## Setup
 
 1. Determine the worktree:
-   - If `$ARGUMENTS` is empty, use the current worktree (`work list -w` to
-     confirm you're in one).
-   - Otherwise, find the worktree whose `plan.toml` contains that PR number.
+   - If `$ARGUMENTS` is empty, use the current worktree. `work status`
+     shows its plan and PR; outside a worktree it prints the work list
+     instead, which means you are not in one.
+   - Otherwise, find the worktree whose plan contains that PR number.
 
 2. Refresh from GitHub:
    ```
    cd <worktree> && work sync
    ```
-   This populates `[[pr.comment]]` in the worktree's `plan.toml` with every
+   This populates `[[pr.comment]]` in the worktree's `.work/review.toml` with every
    unresolved review thread — one entry per comment. Each has:
    - `thread` — GraphQL thread ID (for later resolve)
    - `author`, `source` (file:line), `comment` — original review content
@@ -56,12 +59,12 @@ hash so every posted reply ends with a ref, e.g.
 `added nil-check on Fetch caller abc1234`.
 
 Phase 3 resolves the thread on GitHub; the comment then drops from
-`plan.toml` on the next `work sync`.
+`.work/review.toml` on the next `work sync`.
 
 ## Phase 1 — Plan
 
-1. Read the worktree's `plan.toml`. Iterate `[[pr.comment]]` entries
-   with `status = "open"`.
+1. Read the worktree's comments with `work meta get`. Iterate
+   `pr[].comment[]` entries with `status = "open"`.
 
 2. For each, read the file at `source` (file:line) to understand the
    surrounding code, then:
@@ -97,17 +100,17 @@ Phase 3 resolves the thread on GitHub; the comment then drops from
    ```
 
    Don't restate what each comment says — the write is the
-   description. The user can `cat plan.toml` for full detail.
+   description. The user can `work edit . --review` for full detail.
 
 4. **Stop.** Tell the user how many items are pending. The user
-   reviews the proposed plans (and may open `plan.toml` in their
-   editor to tweak them, or dissent — nothing is `done` yet).
+   reviews the proposed plans (and may run `work edit . --review` to
+   tweak them, or dissent — nothing is `done` yet).
 
 ## Phase 2 — Implement
 
 Reached when the user says "go" or "implement".
 
-1. Re-read `plan.toml` (they may have edited it).
+1. Re-read with `work meta get` (they may have edited it).
 
 2. For each `[[pr.comment]]` with `status = "pending"`:
    - If the plan calls for a code change, read the file and make
@@ -173,13 +176,14 @@ Reached when the user says "resolved" or "posted".
    ```
 
 4. Report how many threads were resolved vs skipped. The next `work sync` will
-   drop the resolved comments from `plan.toml` (sync only surfaces unresolved
-   threads).
+   drop the resolved comments from `.work/review.toml` (sync only surfaces
+   unresolved threads).
 
 ## Notes
 
 - **Never write to `plan.md`.** That's the freeform scratchpad —
-  pr-review's data lives in `plan.toml`'s `[[pr.comment]]` array.
+  pr-review's data lives in `.work/review.toml`'s `[[pr.comment]]`
+  array.
 - Replies must be terse. No em dashes, no filler. One short sentence
   ending with the commit hash (space-separated, no parens):
   `added nil-check on Fetch caller abc1234`.

@@ -6,3 +6,11 @@ linters:
     - staticcheck
     - ineffassign
     - unused
+  settings:
+    errcheck:
+      # Terminal output: a failed write to the user's screen has no
+      # better place to be reported.
+      exclude-functions:
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln

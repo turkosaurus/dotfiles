@@ -13,24 +13,31 @@ import (
 	"time"
 
 	"github.com/pterm/pterm"
+	"github.com/turkosaurus/dotfiles/cmd/work/internal/plan"
 )
 
 const prevWorktreeFile = ".previous"
 
-// worktree describes a directory under ~/w/<repo>/<branch>.
+// worktree describes a directory under ~/w/<repo>/<branch>, or an issue
+// stub at ~/w/<repo>/<num>.
 type worktree struct {
 	Path   string    // absolute path
 	Repo   string    // <repo> component of ~/w/<repo>/<branch>
 	Branch string    // resolved via git symbolic-ref, falls back to dir name
 	Mtime  time.Time // last commit time (git log -1 --format=%ct), fallback to fs mtime
+	Stub   bool      // issue stub: no git, numeric name matching its issue
+	// Unmigrated marks a dir that still has only a legacy plan.toml. It
+	// is reported and otherwise ignored, never read or written.
+	Unmigrated bool
 }
 
 // String returns the user-facing "<repo>:<branch>" form. Never expose paths.
 func (w worktree) String() string { return w.Repo + ":" + w.Branch }
 
-// listWorktrees walks ~/w/*/* and returns discovered worktrees, sorted by
-// mtime ascending (newest last). Enrichment (branch, mtime) runs in parallel
-// since each dir requires two git execs.
+// listWorktrees walks ~/w/*/* and returns discovered worktrees and issue
+// stubs, sorted by mtime ascending (newest last). Dot-directories at either
+// level (~/w/.trash, ~/w/<repo>/.x) are skipped. Enrichment (branch, mtime,
+// stub check) runs in parallel since each dir requires git execs.
 func listWorktrees() ([]worktree, error) {
 	matches, err := filepath.Glob(path.Join(defaultWorkDir, "*", "*"))
 	if err != nil {
@@ -48,11 +55,15 @@ func listWorktrees() ([]worktree, error) {
 		if err != nil || !fi.IsDir() {
 			continue
 		}
-		if strings.HasPrefix(dir, defaultTaskDir+"/") || dir == defaultTaskDir {
+		taskRoot := path.Join(defaultWorkDir, plan.LegacyTaskDir)
+		if _, ok := plan.Subpath(taskRoot, dir); ok {
 			continue
 		}
-		rel := strings.TrimPrefix(dir, defaultWorkDir+"/")
-		if strings.Count(rel, "/") < 1 {
+		rel, ok := plan.Subpath(defaultWorkDir, dir)
+		if !ok || strings.Count(rel, "/") < 1 {
+			continue
+		}
+		if strings.HasPrefix(rel, ".") || strings.HasPrefix(path.Base(dir), ".") {
 			continue
 		}
 		candidates = append(candidates, candidate{dir, fi})
@@ -65,7 +76,7 @@ func listWorktrees() ([]worktree, error) {
 		wg.Add(1)
 		go func(i int, c candidate) {
 			defer wg.Done()
-			rel := strings.TrimPrefix(c.dir, defaultWorkDir+"/")
+			rel, _ := plan.Subpath(defaultWorkDir, c.dir)
 			parts := strings.SplitN(rel, "/", 2)
 			wt := worktree{Path: c.dir, Repo: parts[0], Branch: parts[1]}
 			if b, err := exec.Command("git", "-C", c.dir, "symbolic-ref", "--short", "HEAD").Output(); err == nil {
@@ -79,6 +90,8 @@ func listWorktrees() ([]worktree, error) {
 			if wt.Mtime.IsZero() {
 				wt.Mtime = c.info.ModTime()
 			}
+			wt.Stub = plan.IsStub(c.dir)
+			wt.Unmigrated = plan.IsUnmigrated(c.dir)
 			wts[i] = wt
 		}(i, c)
 	}
@@ -134,12 +147,15 @@ func pickWorktree() (worktree, error) {
 	return *it.Worktree, nil
 }
 
+// noDue fills the due column of a plan with no due date.
+const noDue = "\u2014" // em dash
+
 // dueOffset renders a signed duration relative to now: "-30m", "+2h",
 // "-1d", "+5d". Negative = overdue, positive = future. Zero time
-// returns "?". Same magnitude thresholds as timeAgo (m/h/d/w/mo).
+// returns noDue. Same magnitude thresholds as timeAgo (m/h/d/w/mo).
 func dueOffset(due time.Time) string {
 	if due.IsZero() {
-		return "?"
+		return noDue
 	}
 	d := time.Until(due)
 	sign := "+"
@@ -167,7 +183,7 @@ func dueOffset(due time.Time) string {
 
 // savePrevious records dir as the "previous" worktree for `work prev`.
 func savePrevious(dir string) error {
-	return os.WriteFile(path.Join(defaultWorkDir, prevWorktreeFile), []byte(dir), planFileMode)
+	return os.WriteFile(path.Join(defaultWorkDir, prevWorktreeFile), []byte(dir), plan.FileMode)
 }
 
 // readPrevious returns the previously-emitted path.
@@ -206,7 +222,7 @@ func emitPath(target string) {
 // by runPrev (which is jumping back and shouldn't overwrite its own history).
 func writeNextPath(target string) {
 	p := path.Join(defaultWorkDir, nextFile)
-	if err := os.WriteFile(p, []byte(target+"\n"), planFileMode); err != nil {
+	if err := os.WriteFile(p, []byte(target+"\n"), plan.FileMode); err != nil {
 		pterm.Warning.Printfln("writeNextPath: could not write %s: %v", p, err)
 	}
 }
@@ -219,8 +235,7 @@ func currentRepoName() (string, error) {
 		return "", err
 	}
 	// If we're inside ~/w/<repo>/<branch>, use <repo>.
-	if strings.HasPrefix(root, defaultWorkDir+"/") {
-		rel := strings.TrimPrefix(root, defaultWorkDir+"/")
+	if rel, ok := plan.Subpath(defaultWorkDir, root); ok && rel != "." {
 		parts := strings.SplitN(rel, "/", 2)
 		return parts[0], nil
 	}

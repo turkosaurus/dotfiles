@@ -2,15 +2,16 @@ package main
 
 import (
 	"fmt"
-	"path"
-	"path/filepath"
-	"strings"
+	"io"
+
+	"os"
 
 	"github.com/pterm/pterm"
+	"github.com/turkosaurus/dotfiles/cmd/work/internal/plan"
 )
 
 type validateCmd struct {
-	Arg string `arg:"positional" help:"'.' for current worktree's plan.toml (default)"`
+	Arg string `arg:"positional" help:"'.' for the current plan (default)"`
 	All bool   `arg:"-a,--all" help:"validate every plan under ~/w"`
 }
 
@@ -20,8 +21,8 @@ type brokenPlan struct {
 }
 
 // runValidate has two modes:
-//   - default / "." → validate the current worktree's plan.toml
-//   - --all         → walk every plan.toml under ~/w and report errors
+//   - default / "." → validate the current plan
+//   - --all         → walk every .work/meta.toml under ~/w and report errors
 func runValidate(c *validateCmd) error {
 	if !c.All {
 		if c.Arg != "" && c.Arg != "." {
@@ -32,14 +33,18 @@ func runValidate(c *validateCmd) error {
 	return validateAll()
 }
 
-// validateCurrent parses the current worktree's plan.toml and reports.
+// validateCurrent parses the current worktree's .work/meta.toml and reports.
 func validateCurrent() error {
 	wt, err := currentWorktree()
 	if err != nil {
 		return fmt.Errorf("validate: %w", err)
 	}
-	planPath := path.Join(wt.Path, planFileName)
-	if _, err := readPlan(planPath); err != nil {
+	if wt.Unmigrated {
+		pterm.Error.Printfln("%s: %v", wt, plan.ErrUnmigrated)
+		return errPrinted
+	}
+	planPath := plan.PathFor(wt.Path)
+	if _, err := plan.Read(planPath); err != nil {
 		pterm.Error.Printfln("%v", err)
 		return errPrinted
 	}
@@ -47,13 +52,20 @@ func validateCurrent() error {
 	return nil
 }
 
-// validateAll walks every plan.toml under ~/w and prints parse errors.
+// validateAll walks every plan under ~/w, prints parse errors, and
+// reports dirs that still have only a legacy plan.toml.
 func validateAll() error {
 	broken, err := findBrokenPlans()
 	if err != nil {
 		return fmt.Errorf("validate: %w", err)
 	}
-	if len(broken) == 0 {
+	wts, err := listWorktrees()
+	if err != nil {
+		return fmt.Errorf("validate: %w", err)
+	}
+	old := unmigrated(wts)
+	printUnmigrated(os.Stderr, old)
+	if len(broken) == 0 && len(old) == 0 {
 		pterm.Info.Println("all plans parse ok")
 		return nil
 	}
@@ -63,33 +75,38 @@ func validateAll() error {
 	return errPrinted
 }
 
-// findBrokenPlans scans all plan.toml files (worktrees + tasks) and returns
-// those that fail to parse. Missing files are not broken.
+// unmigrated returns the dirs in wts that still have only a legacy
+// plan.toml.
+func unmigrated(wts []worktree) []worktree {
+	var out []worktree
+	for _, wt := range wts {
+		if wt.Unmigrated {
+			out = append(out, wt)
+		}
+	}
+	return out
+}
+
+// printUnmigrated prints one line per unmigrated dir.
+func printUnmigrated(w io.Writer, wts []worktree) {
+	for _, wt := range wts {
+		fmt.Fprintf(w, "%s: %v\n", wt, plan.ErrUnmigrated)
+	}
+}
+
+// findBrokenPlans scans every worktree and stub plan and returns those
+// that fail to parse. Missing files are not broken.
 func findBrokenPlans() ([]brokenPlan, error) {
 	var out []brokenPlan
 
-	// Worktree plans: ~/w/<repo>/<branch>/plan.toml (skip anything under task root)
-	wtMatches, err := filepath.Glob(path.Join(defaultWorkDir, "*", "*", planFileName))
+	// One per ~/w/<repo>/<branch> or ~/w/<repo>/<num>.
+	wtMatches, err := plan.Glob()
 	if err != nil {
 		return nil, fmt.Errorf("glob worktree plans: %w", err)
 	}
 	for _, m := range wtMatches {
-		if strings.HasPrefix(m, defaultTaskDir+"/") {
-			continue
-		}
-		if _, err := readPlan(m); err != nil {
-			out = append(out, brokenPlan{path: m, err: err})
-		}
-	}
-
-	// Task plans: ~/w/t/<status>/*.toml
-	tMatches, err := filepath.Glob(path.Join(defaultTaskDir, "*", "*.toml"))
-	if err != nil {
-		return nil, fmt.Errorf("glob task plans: %w", err)
-	}
-	for _, m := range tMatches {
-		if _, err := readPlan(m); err != nil {
-			out = append(out, brokenPlan{path: m, err: err})
+		if _, err := plan.Read(m); err != nil {
+			out = append(out, brokenPlan{path: plan.FailedFile(err, m), err: err})
 		}
 	}
 

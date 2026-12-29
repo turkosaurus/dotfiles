@@ -1,15 +1,16 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
-	"path"
 	"strings"
 	"time"
 
 	"atomicgo.dev/keyboard/keys"
 	"github.com/pterm/pterm"
+	"github.com/turkosaurus/dotfiles/cmd/work/internal/plan"
 )
 
 type setCmd struct {
@@ -19,7 +20,7 @@ type setCmd struct {
 	filterSpec
 
 	// due-date override; empty (flag not passed) → no change,
-	// "none"/"-"/"clear" → clear the due field, else parseDue
+	// "none"/"-"/"clear" → clear the due field, else parseDueRaw
 	Due string `arg:"-d,--due" help:"set selected → due (2h, 3d, tomorrow, ...; 'none' clears)"`
 
 	// Direct target: '.' → current worktree, else resolve as a worktree
@@ -28,12 +29,12 @@ type setCmd struct {
 	Name string `arg:"positional" help:"worktree name or '.' (empty → multiselect picker)"`
 }
 
-// target resolves the status flag (may be empty statusKind if none set)
+// target resolves the status flag (may be empty plan.Status if none set)
 // and the due-date override. The bool return signals a clear-due
 // request: when true, the caller should delete the .due field on each
 // item rather than setting it. Returns an error when nothing was
 // requested or when parsing fails.
-func (c *setCmd) target() (statusKind, time.Time, bool, error) {
+func (c *setCmd) target() (plan.Status, time.Time, bool, error) {
 	s, err := pickStatusFlag(c.Open, c.Waiting, c.Working, c.Closed, "")
 	if err != nil {
 		return "", time.Time{}, false, fmt.Errorf("set: %w", err)
@@ -58,21 +59,21 @@ func (c *setCmd) target() (statusKind, time.Time, bool, error) {
 }
 
 // pickStatusFlag resolves at most one of the four status booleans into a
-// statusKind. Zero flags returns fallback (the caller's default). More than
+// plan.Status. Zero flags returns fallback (the caller's default). More than
 // one flag returns an error.
-func pickStatusFlag(open, waiting, working, closed bool, fallback statusKind) (statusKind, error) {
-	var picks []statusKind
+func pickStatusFlag(open, waiting, working, closed bool, fallback plan.Status) (plan.Status, error) {
+	var picks []plan.Status
 	if open {
-		picks = append(picks, statusOpen)
+		picks = append(picks, plan.StatusOpen)
 	}
 	if waiting {
-		picks = append(picks, statusWaiting)
+		picks = append(picks, plan.StatusWaiting)
 	}
 	if working {
-		picks = append(picks, statusWorking)
+		picks = append(picks, plan.StatusWorking)
 	}
 	if closed {
-		picks = append(picks, statusClosed)
+		picks = append(picks, plan.StatusClosed)
 	}
 	switch len(picks) {
 	case 0:
@@ -119,7 +120,7 @@ func runSet(c *setCmd) error {
 	// items already at target (a set-to-self no-op). Both filters degrade
 	// gracefully: --all leaves closed in; target=="" leaves everything in.
 	if !c.All {
-		items = excludeStatus(items, statusClosed)
+		items = excludeStatus(items, plan.StatusClosed)
 	}
 	items = excludeAtStatus(items, target)
 	if len(items) == 0 {
@@ -171,7 +172,7 @@ func runSet(c *setCmd) error {
 // describeChange formats the "→ ..." tail for status/due output. Emits
 // "status=<s>", "due=<t>", "due=cleared", or a combination joined by a
 // comma.
-func describeChange(target statusKind, due time.Time, clear bool) string {
+func describeChange(target plan.Status, due time.Time, clear bool) string {
 	var parts []string
 	if target != "" {
 		parts = append(parts, string(target))
@@ -188,49 +189,47 @@ func describeChange(target statusKind, due time.Time, clear bool) string {
 	return strings.Join(parts, ", ")
 }
 
-// applyStatusDue applies whichever of status/due is set to the item.
-// Status changes go through setStatus (moveTask for tasks, yq for
-// worktrees). Due changes rewrite plan.toml directly (tasks) or yq
-// the worktree plan. When clear is true, the .due field is deleted
-// rather than set. Status and due changes can be applied in one call.
-func applyStatusDue(it inventoryItem, target statusKind, due time.Time, clear bool) error {
+// applyStatusDue applies whichever of status/due is set to the item's
+// plan, via yq. When clear is true, the .due field is deleted rather
+// than set. Status and due changes can be applied in one call, under
+// the plan's lock.
+func applyStatusDue(it inventoryItem, target plan.Status, due time.Time, clear bool) (err error) {
+	if it.Worktree == nil {
+		return fmt.Errorf("unknown item type")
+	}
+	if _, err := ensurePlanFile(it.Worktree.Path, it.Worktree.Branch); err != nil {
+		return err
+	}
+	unlock, err := plan.Lock(it.Worktree.Path)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, unlock()) }()
 	if target != "" {
 		if err := setStatus(it, target); err != nil {
 			return err
 		}
 	}
 	if clear {
-		return setDue(it, target, time.Time{}, true)
+		return setDue(it, time.Time{}, true)
 	}
 	if !due.IsZero() {
-		return setDue(it, target, due, false)
+		return setDue(it, due, false)
 	}
 	return nil
 }
 
-// setDue writes (or clears) the due-date on the plan file. For tasks,
-// target may be non-empty when setStatus just moved the file — resolve
-// the new path via taskDir(target) rather than the stale it.Task.Path.
-// When clear is true the .due field is removed via yq's del(); otherwise
-// it's set to due formatted as RFC3339 (yq re-emits it as native TOML
-// datetime).
-func setDue(it inventoryItem, movedTo statusKind, due time.Time, clear bool) error {
-	planPath := ""
-	switch {
-	case it.Task != nil:
-		if movedTo != "" {
-			planPath = path.Join(taskDir(movedTo), path.Base(it.Task.Path))
-		} else {
-			planPath = it.Task.Path
-		}
-	case it.Worktree != nil:
-		planPath = path.Join(it.Worktree.Path, planFileName)
-		if _, err := ensurePlanFile(planPath, it.Worktree.String(), it.Worktree.Branch); err != nil {
-			return err
-		}
-	default:
+// setDue writes (or clears) the due-date on the plan file. When clear is
+// true the .due field is removed via yq's del(); otherwise it's set to
+// due formatted as RFC3339 (yq re-emits it as native TOML datetime).
+func setDue(it inventoryItem, due time.Time, clear bool) error {
+	if it.Worktree == nil {
 		return fmt.Errorf("unknown item type")
 	}
+	if _, err := ensurePlanFile(it.Worktree.Path, it.Worktree.Branch); err != nil {
+		return err
+	}
+	planPath := plan.PathFor(it.Worktree.Path)
 	expr := fmt.Sprintf(`.due = "%s"`, due.Format(time.RFC3339))
 	if clear {
 		expr = `del(.due)`
@@ -244,29 +243,22 @@ func setDue(it inventoryItem, movedTo statusKind, due time.Time, clear bool) err
 	return nil
 }
 
-// setStatus applies target to one item.
-//   - task: moveTask (renames file into ~/w/t/<target>/)
-//   - worktree: yq-edit plan.toml's status; if missing, prompt to seed
-//     via ensurePlanFile (respects --yes)
-func setStatus(it inventoryItem, target statusKind) error {
-	switch {
-	case it.Task != nil:
-		_, err := moveTask(*it.Task, target)
-		return err
-
-	case it.Worktree != nil:
-		planPath := path.Join(it.Worktree.Path, planFileName)
-		if _, err := ensurePlanFile(planPath, it.Worktree.String(), it.Worktree.Branch); err != nil {
-			return err
-		}
-		cmd := exec.Command("yq", "-p", "toml", "-o", "toml", "-i",
-			fmt.Sprintf(`.status = "%s"`, target), planPath)
-		cmd.Stdout = os.Stderr
-		cmd.Stderr = os.Stderr
-		if err := cmd.Run(); err != nil {
-			return fmt.Errorf("yq: %w", err)
-		}
-		return nil
+// setStatus yq-edits the status in the item's plan (worktree or stub),
+// seeding a plan via ensurePlanFile when missing.
+func setStatus(it inventoryItem, target plan.Status) error {
+	if it.Worktree == nil {
+		return fmt.Errorf("unknown item type")
 	}
-	return fmt.Errorf("unknown item type")
+	if _, err := ensurePlanFile(it.Worktree.Path, it.Worktree.Branch); err != nil {
+		return err
+	}
+	planPath := plan.PathFor(it.Worktree.Path)
+	cmd := exec.Command("yq", "-p", "toml", "-o", "toml", "-i",
+		fmt.Sprintf(`.status = "%s"`, target), planPath)
+	cmd.Stdout = os.Stderr
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("yq: %w", err)
+	}
+	return nil
 }

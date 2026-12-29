@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"os"
+	"reflect"
 	"strings"
 
 	"github.com/alexflint/go-arg"
@@ -14,23 +16,37 @@ type args struct {
 	Yes     bool `arg:"-y,--yes" help:"assume yes to all prompts"`
 	Sprint  bool `arg:"-s,--sprint" help:"filter picker/list to sprint items"`
 
-	List     *listCmd     `arg:"subcommand:list" help:"list worktrees and tasks (alias: ls)"`
+	List     *listCmd     `arg:"subcommand:list" help:"list worktrees and issue stubs (alias: ls)"`
 	Pick     *pickCmd     `arg:"subcommand:pick" help:"pick a worktree (empty → fzf; name → navigate)"`
 	Main     *mainCmd     `arg:"subcommand:main" help:"switch to the main worktree"`
 	Prev     *prevCmd     `arg:"subcommand:-" help:"previous worktree"`
-	New      *newCmd      `arg:"subcommand:new" help:"create worktree ('.') or task ('title')"`
-	Status   *statusCmd   `arg:"subcommand:status" help:"show plan.toml (no plan.toml here → work ls -wW)"`
+	New      *newCmd      `arg:"subcommand:new" help:"create a worktree ('.' or a PR URL) or an issue stub (issue URL)"`
+	Status   *statusCmd   `arg:"subcommand:status" help:"show the plan here (no plan here → work ls -wW)"`
 	Set      *setCmd      `arg:"subcommand:set" help:"multiselect + set status/due"`
-	Edit     *editCmd     `arg:"subcommand:edit" help:"edit plan.toml (-a for batch status editor)"`
+	Edit     *editCmd     `arg:"subcommand:edit" help:"edit .work/meta.toml (--review, --issue; -a for batch status editor)"`
 	Clean    *cleanCmd    `arg:"subcommand:clean" help:"remove worktrees with merged/closed PRs"`
 	Rm       *rmCmd       `arg:"subcommand:rm" help:"remove a worktree"`
-	Promote  *promoteCmd  `arg:"subcommand:promote" help:"fold tasks into new worktree from current branch"`
-	Sync     *syncCmd     `arg:"subcommand:sync" help:"sync plan with github"`
+	Sync     *syncCmd     `arg:"subcommand:sync" help:"refresh plans from github, then offer pending footer updates ([y/N], terminal only)"`
 	Install  *installCmd  `arg:"subcommand:install" help:"install the shim into your shellrc"`
 	Legend   *legendCmd   `arg:"subcommand:legend" help:"print the icon legend"`
-	Validate *validateCmd `arg:"subcommand:validate" help:"parse plan.toml (-a for every plan)"`
+	Validate *validateCmd `arg:"subcommand:validate" help:"parse .work/meta.toml and review.toml (-a for every plan)"`
 	Config   *configCmd   `arg:"subcommand:config" help:"open ~/.config/work/config.toml in $EDITOR"`
 	Merge    *mergeCmd    `arg:"subcommand:merge" help:"merge multiple plans into one"`
+	Exec     *execCmd     `arg:"subcommand:exec" help:"review and run .work/<job>.sh, logging to .work/<job>.log"`
+	Agents   *agentsCmd   `arg:"subcommand:agents" help:"print instructions for agents (read before touching plans or jobs)"`
+	Meta     *metaCmd     `arg:"subcommand:meta" help:"read or replace .work/meta.toml as JSON (agent edit surface)"`
+}
+
+// subcommandNames returns the subcommand names declared in args.
+func subcommandNames() []string {
+	var names []string
+	typ := reflect.TypeOf(args{})
+	for i := range typ.NumField() {
+		if name, ok := strings.CutPrefix(typ.Field(i).Tag.Get("arg"), "subcommand:"); ok {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 type configCmd struct{}
@@ -38,21 +54,23 @@ type configCmd struct{}
 type mergeCmd struct{}
 
 type syncCmd struct {
-	All    bool `arg:"-a,--all" help:"sync every worktree plan (default: current worktree only)"`
-	DryRun bool `arg:"-d,--dry-run" help:"preview sprint changes without writing"`
+	All    bool `arg:"-a,--all" help:"sync every worktree and stub (default: current only)"`
+	DryRun bool `arg:"-n,--dry-run" help:"preview the sync without writing; offers no github updates"`
 }
 
 func (args) Description() string {
-	return "work: manage worktrees, plans, and tasks under ~/w"
+	return "work: manage worktrees, issue stubs, and their plans under ~/w"
 }
 
 // knownSubcommands lists tokens go-arg recognizes as a subcommand name.
 // Anything else in that position becomes `pick <arg>` via preprocessArgs.
-var knownSubcommands = map[string]bool{
-	"pick": true, "new": true, "main": true, "-": true,
-	"status": true, "set": true, "edit": true, "rm": true, "clean": true, "list": true, "sync": true,
-	"install": true, "legend": true, "validate": true, "promote": true, "config": true, "merge": true,
-}
+var knownSubcommands = func() map[string]bool {
+	m := map[string]bool{}
+	for _, name := range subcommandNames() {
+		m[name] = true
+	}
+	return m
+}()
 
 // globalFlags are the top-level flags that must precede a subcommand.
 var globalFlags = map[string]bool{
@@ -204,6 +222,10 @@ func main() {
 	}
 
 	if err := dispatch(&a); err != nil {
+		var ee exitError
+		if errors.As(err, &ee) {
+			os.Exit(ee.code)
+		}
 		// Empty message = the subcommand already printed. Non-empty = summary
 		// exit reason; print once here.
 		if err.Error() != "" {
@@ -231,8 +253,6 @@ func dispatch(a *args) error {
 		return runEdit(a.Edit)
 	case a.Rm != nil:
 		return runRm(a.Rm)
-	case a.Promote != nil:
-		return runPromote(a.Promote)
 	case a.Clean != nil:
 		return runClean(a.Clean)
 	case a.List != nil:
@@ -249,6 +269,12 @@ func dispatch(a *args) error {
 		return runConfig(a.Config)
 	case a.Merge != nil:
 		return runMerge(a.Merge)
+	case a.Exec != nil:
+		return runExec(a.Exec)
+	case a.Meta != nil:
+		return runMeta(a.Meta)
+	case a.Agents != nil:
+		return runAgents(a.Agents)
 	}
 	// Fallthrough (shouldn't happen: preprocessArgs inserts "pick" for no-args).
 	return runPick(&pickCmd{})
