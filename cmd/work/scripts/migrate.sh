@@ -28,9 +28,11 @@
 # untouched. Tasks in a plan with no issue or PR are reported and kept
 # only in the backup. Legacy task files under WORKDIR/t are left alone.
 #
-# Needs yq (mikefarah v4), jq, and the new work binary: $WORK_BIN, or
-# `work` on PATH. Afterwards run `work sync -a`, which moves issue
-# checklists from worktrees into each issue's stub.
+# Needs yq (mikefarah v4), jq, and go: the script builds work from the
+# checkout it sits in, so the binary matches the script. Set $WORK_BIN
+# to use a binary you built from this same commit instead. Afterwards
+# run `work sync -a`, which moves issue checklists from worktrees into
+# each issue's stub.
 
 usage() {
   echo "usage: $(basename "$0") [-n] [-o REPO/BRANCH] [WORKDIR]" >&2
@@ -72,11 +74,6 @@ fi
 if ! yq --version 2>&1 | grep -q 'mikefarah.*version v4'; then
   die "yq is not mikefarah yq v4: $(yq --version 2>&1)"
 fi
-bin=${WORK_BIN:-work}
-if ! bin=$(command -v "$bin"); then
-  die "work binary not found: ${WORK_BIN:-work} (set WORK_BIN)"
-fi
-
 workdir=${1:-$HOME/w}
 if ! workdir=$(cd "$workdir" 2>/dev/null && pwd -P); then
   die "no such dir: ${1:-$HOME/w}"
@@ -92,6 +89,30 @@ fi
 stage=$tmp/w
 if ! mkdir -p "$stage" "$tmp/xdg"; then
   die "cannot create $stage"
+fi
+
+# The work binary must match this script, so without WORK_BIN it is
+# built from the module the script sits in. go runs from the temp dir,
+# so a mise.toml in the checkout is never read (or needs trusting).
+if [[ -n ${WORK_BIN:-} ]]; then
+  if ! bin=$(command -v "$WORK_BIN"); then
+    die "work binary not found: $WORK_BIN"
+  fi
+else
+  if ! command -v go >/dev/null 2>&1; then
+    die "go not found on PATH; install it or set WORK_BIN"
+  fi
+  if ! module=$(cd "$(dirname "$0")/.." && pwd -P); then
+    die "cannot find the work module beside $0"
+  fi
+  if [[ ! -f $module/go.mod ]]; then
+    die "no go.mod in $module; set WORK_BIN"
+  fi
+  bin=$tmp/work
+  echo "migrate: building work from $module" >&2
+  if ! (cd "$tmp" && go -C "$module" build -o "$bin" .); then
+    die "go build failed in $module"
+  fi
 fi
 
 # safe prints $1 as a JSON string body: control characters and non-ASCII
