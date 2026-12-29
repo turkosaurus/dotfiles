@@ -3,12 +3,15 @@ package main
 import (
 	"fmt"
 	"os"
-	"path"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/pterm/pterm"
+	"github.com/turkosaurus/dotfiles/cmd/work/internal/gh"
+	"github.com/turkosaurus/dotfiles/cmd/work/internal/plan"
+	"github.com/turkosaurus/dotfiles/cmd/work/internal/tty"
 )
 
 // filterSpec is the shared set of flags for commands that pick from
@@ -17,7 +20,7 @@ import (
 // Owns the default "closed hidden" rule and the explicit-vs-default
 // detection needed by filterInventory's -s union/intersect composition.
 type filterSpec struct {
-	Tasks     bool `arg:"-t,--task" help:"only offer tasks"`
+	Stubs     bool `arg:"-t,--stub" help:"only issue stubs"`
 	Worktrees bool `arg:"-b,--branch" help:"only offer worktree branches"`
 	Open      bool `arg:"-o,--open" help:"status=open"`
 	Waiting   bool `arg:"-w,--waiting" help:"status=waiting"`
@@ -34,115 +37,70 @@ type filterSpec struct {
 //   - --all           → (nil, false)     — everything, no filter
 //   - any status flag → (explicit set, true)
 //   - no flags        → ({open,waiting,working}, false) — closed hidden
-func (f *filterSpec) statusFilter() (map[statusKind]bool, bool) {
+func (f *filterSpec) statusFilter() (map[plan.Status]bool, bool) {
 	if f.All {
 		return nil, false
 	}
-	set := map[statusKind]bool{}
+	set := map[plan.Status]bool{}
 	if f.Open {
-		set[statusOpen] = true
+		set[plan.StatusOpen] = true
 	}
 	if f.Waiting {
-		set[statusWaiting] = true
+		set[plan.StatusWaiting] = true
 	}
 	if f.Working {
-		set[statusWorking] = true
+		set[plan.StatusWorking] = true
 	}
 	if f.Closed {
-		set[statusClosed] = true
+		set[plan.StatusClosed] = true
 	}
 	if len(set) == 0 {
-		return map[statusKind]bool{
-			statusOpen:    true,
-			statusWaiting: true,
-			statusWorking: true,
+		return map[plan.Status]bool{
+			plan.StatusOpen:    true,
+			plan.StatusWaiting: true,
+			plan.StatusWorking: true,
 		}, false
 	}
 	return set, true
 }
 
-// showKinds returns (showWorktrees, showTasks) based on -t/-b. Neither
+// showKinds returns (showWorktrees, showStubs) based on -b/-t. Neither
 // flag → both. Used by every embedder to gate loadInventory.
 func (f *filterSpec) showKinds() (bool, bool) {
-	return !f.Tasks || f.Worktrees, !f.Worktrees || f.Tasks
+	return !f.Stubs || f.Worktrees, !f.Worktrees || f.Stubs
 }
 
 type listCmd struct {
 	filterSpec
 }
 
-// Nerd-font icons — octicons for the type + status glyphs. All in the
-// U+F400–F533 octicon range that your git-branch icon lives in, so if that
-// renders, these should too.
+// Nerd-font icons for the type and state columns. Run `work legend`
+// to see them in color.
 const (
-	iconWorktree = "" // U+F418 nf-oct-git_branch
-	iconTask     = "" // U+F0AE nf-fa-tasks
+	iconWorktree = "\uf418" // nf-oct-git_branch
+	iconStub     = "\uf4e7" // nf-oct-issue_draft: issue stub, not started
+	iconMain     = "\uf401" // nf-oct-repo: main checkout outside ~/w
 
-	iconStatusOpen    = "" // nf-fa-circle_o (empty circle)
-	iconStatusWaiting = "" // nf-fa-clock_o — waiting
-	iconStatusWorking = "" // nf-oct-issue_opened (small dot in circle) — working
-	iconStatusClosed  = "" // nf-fa-check_circle_o (check in circle) — closed
-	iconStatusBroken  = "" // nf-fa-times_circle_o (X in circle)
-	iconStatusUnknown = "" // nf-fa-question_circle
+	iconStatusOpen       = "\uf4aa" // nf-oct-circle
+	iconStatusWaiting    = "\uf28c" // nf-fa-pause_circle_o
+	iconStatusWorking    = "\uf01d" // nf-fa-play_circle_o
+	iconStatusCompleted  = "\uf419" // nf-oct-git_merge: merged or completed
+	iconStatusNotPlanned = "\uf4dc" // nf-oct-git_pull_request_closed
+	iconStatusBroken     = "\uf421" // nf-oct-alert
+	iconStatusUnknown    = "\uf420" // nf-oct-question
 )
 
-// typeStyle colors the type-icon column: cyan for worktrees (they map
-// to git branches), magenta for tasks (free-floating work items).
-func typeStyle(it inventoryItem) *pterm.Style {
-	if it.Task != nil {
-		return pterm.NewStyle(pterm.FgMagenta)
-	}
-	return pterm.NewStyle(pterm.FgCyan)
-}
-
-// dueStyle colors the due-date cell by urgency. Returns nil when the
-// due date is missing or comfortably far out, so the caller can fall
-// back to the row's status color.
-//
-//	overdue (past)       → red bold
-//	due today / tomorrow → yellow
-//	≥ 2 days out         → nil (caller's default)
-func dueStyle(due time.Time) *pterm.Style {
-	if due.IsZero() {
-		return nil
-	}
-	d := time.Until(due)
-	if d < 0 {
-		return pterm.NewStyle(pterm.FgRed, pterm.Bold)
-	}
-	if d < 48*time.Hour {
-		return pterm.NewStyle(pterm.FgYellow)
-	}
-	return nil
-}
-
-// statusIcon maps a statusKind to a nerd-font glyph. Unknown → · placeholder.
-func statusIcon(s statusKind) string {
-	switch s {
-	case statusOpen:
-		return iconStatusOpen
-	case statusWaiting:
-		return iconStatusWaiting
-	case statusWorking:
-		return iconStatusWorking
-	case statusClosed:
-		return iconStatusClosed
-	}
-	return iconStatusUnknown
-}
-
-// inventoryItem is a picker/list entry: exactly one of Worktree, Task is set.
+// inventoryItem is a picker/list entry: a worktree or an issue stub
+// (Worktree.Stub). PRIndex selects which [[pr]] a worktree row shows; -1
+// means the worktree as a whole.
 type inventoryItem struct {
 	Worktree *worktree
-	Task     *plan
+	PRIndex  int
 }
 
-// key returns a stable identifier for the item — the plan.toml path for
-// tasks, or the worktree's path for worktrees. Used to key caches.
+// key returns a stable identifier for the item — the worktree's path.
+// Used to key caches.
 func (it inventoryItem) key() string {
-	if it.Task != nil {
-		return it.Task.Path
-	}
 	if it.Worktree != nil {
 		return it.Worktree.Path
 	}
@@ -152,9 +110,14 @@ func (it inventoryItem) key() string {
 // row renders an item as columns for the summary table.
 func (it inventoryItem) row() []string {
 	if it.Worktree != nil {
-		return worktreeRow(*it.Worktree)
+		r := worktreeRow(*it.Worktree, it.PRIndex)
+		// Titles come from plans and GitHub; never let them drive the terminal.
+		// Only the name column holds them: the icons are ours, and private
+		// use runes that tty.Escape would rewrite.
+		r[2] = tty.Escape(r[2])
+		return r
 	}
-	return taskRow(*it.Task)
+	return []string{"", iconStatusUnknown, "", noDue}
 }
 
 // formatLabels renders picker labels with the name column padded to the widest
@@ -248,10 +211,10 @@ func runeLen(s string) int {
 }
 
 // filterByStatus keeps items whose plan.status is in the set. Worktrees
-// without a plan.toml (or with an unparseable one) are treated as status
+// without a .work/meta.toml (or with an unparseable one) are treated as status
 // "open". Run `work validate` to see broken plans explicitly.
 // A nil set means no filter (return everything).
-func filterByStatus(items []inventoryItem, set map[statusKind]bool) []inventoryItem {
+func filterByStatus(items []inventoryItem, set map[plan.Status]bool) []inventoryItem {
 	if set == nil {
 		return items
 	}
@@ -264,7 +227,9 @@ func filterByStatus(items []inventoryItem, set map[statusKind]bool) []inventoryI
 	return out
 }
 
-// loadInventory returns worktrees and/or tasks per the flags. Callers
+// loadInventory returns worktrees and/or issue stubs per the flags, one
+// item per directory; expandPRs splits worktrees into one row per PR for
+// display. Nothing under ~/w/t is read. Callers
 // apply status/sprint filters via filterInventory (or applySprintFilter
 // directly for callers without status filters) so composition rules
 // stay uniform. See filterInventory for the -s union/intersect logic.
@@ -272,30 +237,50 @@ func filterByStatus(items []inventoryItem, set map[statusKind]bool) []inventoryI
 // Items are sorted by due-date ascending (soonest/overdue first), then
 // by mtime descending as a tiebreak. Items with no due date sink to the
 // end. See itemDue for how due-date is resolved per item.
-func loadInventory(showWT, showCh bool) ([]inventoryItem, error) {
+func loadInventory(showWT, showStubs bool) ([]inventoryItem, error) {
 	var items []inventoryItem
-	if showWT {
+	if showWT || showStubs {
 		wts, err := listWorktrees()
 		if err != nil {
 			return nil, fmt.Errorf("worktrees: %w", err)
 		}
 		for i := range wts {
 			wt := wts[i] // copy so &wt is stable
-			items = append(items, inventoryItem{Worktree: &wt})
-		}
-	}
-	if showCh {
-		tasks, err := listTasksAll()
-		if err != nil {
-			return nil, fmt.Errorf("tasks: %w", err)
-		}
-		for i := range tasks {
-			ch := tasks[i]
-			items = append(items, inventoryItem{Task: &ch})
+			if wt.Unmigrated || wt.Stub && !showStubs || !wt.Stub && !showWT {
+				continue
+			}
+			// A main checkout on its default branch holds no work.
+			if wt.Main && wt.onDefault() {
+				continue
+			}
+			items = append(items, inventoryItem{Worktree: &wt, PRIndex: -1})
 		}
 	}
 	sortByDue(items)
 	return items, nil
+}
+
+// expandPRs replaces each worktree item that has [[pr]] entries with one
+// item per PR, in order, so every PR is visible and searchable in the
+// picker and list. All of a worktree's items share its directory.
+func expandPRs(items []inventoryItem) []inventoryItem {
+	out := make([]inventoryItem, 0, len(items))
+	for _, it := range items {
+		if it.Worktree == nil || it.Worktree.Stub {
+			out = append(out, it)
+			continue
+		}
+		p, err := plan.Read(plan.PathFor(it.Worktree.Path))
+		if err != nil || len(p.PRs) == 0 {
+			out = append(out, it)
+			continue
+		}
+		for i := range p.PRs {
+			it.PRIndex = i
+			out = append(out, it)
+		}
+	}
+	return out
 }
 
 // sortByDue orders items in place: earliest due first, no-due last.
@@ -330,16 +315,12 @@ func sortByDue(items []inventoryItem) {
 	}
 }
 
-// itemDueAndMtime returns (due, mtime) for the item. For a task both
-// come from the plan struct. For a worktree, due is read from
-// plan.toml (zero if missing/broken) and mtime is the worktree mtime.
-// Batched so sortByDue avoids two plan.toml reads per worktree.
+// itemDueAndMtime returns (due, mtime) for the item: due from its plan
+// (zero if missing/broken) and the worktree mtime. Batched so sortByDue
+// avoids two plan reads per worktree.
 func itemDueAndMtime(it inventoryItem) (time.Time, time.Time) {
-	if it.Task != nil {
-		return it.Task.Due, it.Task.mtime
-	}
 	if it.Worktree != nil {
-		if p, err := readPlan(path.Join(it.Worktree.Path, planFileName)); err == nil {
+		if p, err := plan.Read(plan.PathFor(it.Worktree.Path)); err == nil {
 			return p.Due, it.Worktree.Mtime
 		}
 		return time.Time{}, it.Worktree.Mtime
@@ -347,19 +328,19 @@ func itemDueAndMtime(it inventoryItem) (time.Time, time.Time) {
 	return time.Time{}, time.Time{}
 }
 
-// runList renders a unified table of worktrees + tasks.
-// Type flags (--tasks/--worktrees) narrow by kind; status flags
+// runList renders a unified table of worktrees and issue stubs.
+// Type flags (-t stubs, -b worktrees) narrow by kind; status flags
 // (-o/-w/-W/-c) narrow by status.
 func runList(c *listCmd) error {
-	showWT := !c.Tasks || c.Worktrees
-	showCh := !c.Worktrees || c.Tasks
-
-	items, err := loadInventory(showWT, showCh)
+	if wts, err := listWorktrees(); err == nil {
+		printUnmigrated(os.Stderr, unmigrated(wts))
+	}
+	items, err := loadInventory(c.showKinds())
 	if err != nil {
 		return err
 	}
 	set, explicit := c.statusFilter()
-	items = filterInventory(items, set, explicit)
+	items = expandPRs(filterInventory(items, set, explicit))
 	if len(items) == 0 {
 		pterm.Info.Println("nothing found")
 		return nil
@@ -371,12 +352,29 @@ func runList(c *listCmd) error {
 	}
 	truncateTableNames(rows)
 	// Color cells after truncation so runeLen sees plain runes. Per
-	// column: type = typeStyle, status/name = row's status color, due
-	// = dueStyle (urgency) or status color if not urgent.
+	// column: type = typeStyle, status/name = row's state color, due
+	// = dueStyle (urgency) or state color if not urgent.
 	for i, it := range items {
 		colorRow(rows[i+1], it)
 	}
 	return pterm.DefaultTable.WithHasHeader().WithData(rows).Render()
+}
+
+// itemState reads its plan for coloring: broken when unreadable,
+// unknown when missing.
+func itemState(it inventoryItem) state {
+	if it.Worktree == nil {
+		return stateUnknown
+	}
+	pp := plan.PathFor(it.Worktree.Path)
+	if _, err := os.Stat(pp); err != nil {
+		return stateUnknown
+	}
+	p, err := plan.Read(pp)
+	if err != nil {
+		return stateBroken
+	}
+	return planState(p)
 }
 
 // colorRow applies per-cell coloring to a 4-column row in place. Cell
@@ -385,7 +383,7 @@ func colorRow(r []string, it inventoryItem) {
 	if len(r) < 4 {
 		return
 	}
-	status := statusStyle(itemStatus(it))
+	status := stateStyle(itemState(it))
 	r[0] = typeStyle(it).Sprint(r[0])
 	r[1] = status.Sprint(r[1])
 	r[2] = status.Sprint(r[2])
@@ -428,74 +426,89 @@ func truncateTableNames(rows pterm.TableData) {
 	}
 }
 
-// row schema: [type_icon, status_icon, name, age]
-//   - type_icon: git-branch (worktree) or tasks (task)
-//   - status_icon: nerd-font glyph for open/pending/done (· if unknown)
-//   - name: repo:branch (worktree) or title (task) — the filterable column
-//   - age: relative time — file mtime for both worktrees and tasks
+// row schema: [type_icon, status_icon, name, due]
+//   - type_icon: git-branch (worktree) or note (issue stub)
+//   - status_icon: nerd-font glyph for each state (see stateIcon)
+//   - name: the filterable column, parts joined by two spaces:
+//     stub     <repo>:<num>  <slug>  <issue title>
+//     worktree <repo>:<branch>  #<issue num>  <PR title, or plan title>
+//     Empty parts are omitted.
+//   - due: offset to the plan's due date
 
-func worktreeRow(wt worktree) []string {
+func worktreeRow(wt worktree, prIndex int) []string {
+	icon := iconWorktree
+	switch {
+	case wt.Stub:
+		icon = iconStub
+	case wt.Main:
+		icon = iconMain
+	}
 	status := iconStatusUnknown
 	name := wt.String()
 	var due time.Time
-	pp := path.Join(wt.Path, planFileName)
+	pp := plan.PathFor(wt.Path)
 	if _, err := os.Stat(pp); err == nil {
-		if p, err := readPlan(pp); err == nil {
-			status = statusIcon(p.Status)
+		if p, err := plan.Read(pp); err == nil {
+			status = stateIcon(planState(p))
 			due = p.Due
-			// Append the first linked issue's title so the picker's
-			// filter matches on it (branch slug alone won't hit
-			// searches for the underlying issue name).
-			if title := firstIssueTitle(p); title != "" {
-				name = fmt.Sprintf("%s · %s", name, title)
+			if wt.Stub {
+				name = joinName(name, p.Slug, stubIssueTitle(p, wt.Branch))
+			} else {
+				title := worktreeTitle(p, prIndex)
+				if title == wt.Branch {
+					title = "" // a seeded plan is titled after its branch
+				}
+				name = joinName(name, issueNumTag(p), title)
 			}
 		} else {
 			status = iconStatusBroken
 		}
 	}
-	return []string{iconWorktree, status, name, dueOffset(due)}
+	return []string{icon, status, name, dueOffset(due)}
 }
 
-// firstIssueTitle returns the first non-empty [[issue]].title from p, or
-// "" if none. Used to make picker labels searchable by issue name in
-// addition to branch/repo slug.
-func firstIssueTitle(p plan) string {
-	for _, i := range p.Issues {
-		if i.Title != "" {
-			return i.Title
+// joinName joins the non-empty name parts with two spaces.
+func joinName(parts ...string) string {
+	kept := parts[:0:0]
+	for _, s := range parts {
+		if s != "" {
+			kept = append(kept, s)
 		}
+	}
+	return strings.Join(kept, "  ")
+}
+
+// stubIssueTitle returns the title of the stub's own issue (number num),
+// falling back to the plan title.
+func stubIssueTitle(p plan.Plan, num string) string {
+	for _, iss := range p.Issues {
+		if _, n, err := plan.IssueRef(iss.URL); err == nil && strconv.Itoa(n) == num && iss.Title != "" {
+			return iss.Title
+		}
+	}
+	return p.Title
+}
+
+// issueNumTag returns `#<num>` for the plan's first [[issue]], or "".
+func issueNumTag(p plan.Plan) string {
+	if len(p.Issues) == 0 {
+		return ""
+	}
+	if _, _, n, err := gh.ParseURL(p.Issues[0].URL); err == nil {
+		return "#" + strconv.Itoa(n)
 	}
 	return ""
 }
 
-func taskRow(ch plan) []string {
-	name := strings.TrimSuffix(path.Base(ch.Path), ".toml")
-	title := ch.Title
-	if title == "" {
-		title = name
-	}
-	status := statusIcon(ch.Status)
-	if ch.broken {
-		status = iconStatusBroken
-		title = name + " (broken)"
-	}
-	return []string{iconTask, status, title, dueOffset(ch.Due)}
-}
-
-// listTasksAll walks open/waiting/working/closed and returns every task
-// plan. Runs reconcileTaskLocations first so any file whose status field
-// disagrees with its parent directory (hand-edit via `work edit` or yq)
-// is relocated before the walk — otherwise a moved file could appear
-// twice in the result.
-func listTasksAll() ([]plan, error) {
-	reconcileTaskLocations()
-	var all []plan
-	for _, s := range []statusKind{statusOpen, statusWaiting, statusWorking, statusClosed} {
-		tasks, err := listTasks(s)
-		if err != nil {
-			return nil, err
+// worktreeTitle returns PR prIndex's title as "#N title", or the plan
+// title when the row is not for a PR or that PR has no title.
+func worktreeTitle(p plan.Plan, prIndex int) string {
+	if prIndex >= 0 && prIndex < len(p.PRs) && p.PRs[prIndex].Title != "" {
+		pr := p.PRs[prIndex]
+		if _, _, n, err := gh.ParseURL(pr.URL); err == nil {
+			return fmt.Sprintf("#%d %s", n, pr.Title)
 		}
-		all = append(all, tasks...)
+		return pr.Title
 	}
-	return all, nil
+	return p.Title
 }

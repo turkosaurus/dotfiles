@@ -3,7 +3,9 @@ package main
 import (
 	"fmt"
 	"net/url"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -45,11 +47,20 @@ func currentBranch(dir string) (string, error) {
 }
 
 // isGitWorktree reports whether dir is inside a git working tree. Dirs
-// under ~/w whose checkout is gone (leftover plan.toml or .claude kept
+// under ~/w whose checkout is gone (leftover plan files or .claude kept
 // the dir alive) are not, and git operations on them can't succeed.
 func isGitWorktree(dir string) bool {
 	out, err := exec.Command("git", "-C", dir, "rev-parse", "--is-inside-work-tree").Output()
 	return err == nil && strings.TrimSpace(string(out)) == "true"
+}
+
+// isGitCheckout reports whether dir is itself the top of a checkout: it
+// holds a .git file (worktree) or directory (clone). Unlike isGitWorktree
+// it never walks up, so a stub nested inside some repo is not mistaken
+// for a checkout.
+func isGitCheckout(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, ".git"))
+	return err == nil
 }
 
 // originOwnerRepo parses the origin remote URL into owner and repo.

@@ -52,21 +52,12 @@ fi
 # embed cursor reset in prompt (use terminal default)
 PROMPT=$(print "${PROMPT} \n %{\033[0 q%}${symbol} ")
 
-# work - git worktree wrapper with cd support
-# work-binary: $HOME/.local/bin/work
-work() {
-  local next="$HOME/w/.next"
-  rm -f "$next"
-  "$HOME/.local/bin/work" "$@"
-  local rc=$?
-  if [[ -s "$next" ]]; then
-    local target
-    target=$(cat "$next")
-    rm -f "$next"
-    [[ -d "$target" ]] && cd "$target"
-  fi
-  return $rc
-}
+# work: cd-aware wrapper. Skipped when the binary is missing, or too old
+# to know `work init` (it exits non-zero, so nothing is eval'd).
+if command -v work >/dev/null; then
+  _work_init=$(command work init zsh 2>/dev/null) && eval "$_work_init"
+  unset _work_init
+fi
 
 export GOFLAGS=-buildvcs=false # fix worktree wonkiness
 

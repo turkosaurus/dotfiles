@@ -3,6 +3,7 @@ query($owner: String!, $repo: String!, $number: Int!) {
     pullRequest(number: $number) {
       title
       url
+      state
       mergeable
       isDraft
       closingIssuesReferences(first: 10) {

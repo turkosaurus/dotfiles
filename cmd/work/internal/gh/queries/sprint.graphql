@@ -9,6 +9,7 @@ query($q: String!, $after: String) {
         url
         title
         closed
+        stateReason
         assignees(first: 10) { nodes { login } }
         projectItems(first: 20) {
           nodes {
