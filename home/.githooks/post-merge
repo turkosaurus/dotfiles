@@ -2,36 +2,12 @@
 
 # Global post-merge hook. core.hooksPath points every repo here, which
 # hides repo-local hooks, so this runs the repo's own post-merge hook
-# first. Then, when a pull into ~/dotfiles changed cmd/work, it rebuilds
-# work so the installed binary always matches main. It never fails the
-# pull: git ignores a post-merge exit status, and so does this script.
+# first. Then rebuild-work rebuilds work if this merge changed cmd/work
+# in ~/dotfiles. git ignores a post-merge exit status.
 
 local_hook="$(git rev-parse --git-common-dir)/hooks/post-merge"
 if [[ -x "$local_hook" ]]; then
   "$local_hook" "$@"
 fi
 
-# Only the main checkout, never a worktree or another repo.
-if ! top=$(git rev-parse --show-toplevel 2>/dev/null); then
-  exit 0
-fi
-if ! dotfiles=$(cd "$HOME/dotfiles" 2>/dev/null && pwd -P); then
-  exit 0
-fi
-if [[ $(cd "$top" && pwd -P) != "$dotfiles" ]]; then
-  exit 0
-fi
-
-# ORIG_HEAD is where the branch stood before the merge.
-if git diff --quiet ORIG_HEAD HEAD -- cmd/work; then
-  exit 0
-fi
-if ! command -v work >/dev/null; then
-  echo "post-merge: cmd/work changed but work isn't on PATH; build it by hand" >&2
-  exit 0
-fi
-echo "post-merge: cmd/work changed, rebuilding work" >&2
-if ! work install; then
-  echo "post-merge: work install failed; run it by hand" >&2
-fi
-exit 0
+"$(dirname "$0")/rebuild-work"
