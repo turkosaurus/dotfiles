@@ -38,3 +38,30 @@ navigate_workspace_down = "j"
 navigate_workspace_up = "k"
 navigate_pane_down = "shift+j"
 navigate_pane_up = "shift+k"
+
+# tmux-like
+rename_tab = "prefix+,"
+rename_workspace = "prefix+$"
+
+# tmux M-,/M-. and M-arrows: tab and pane moves without the prefix.
+previous_tab = "alt+,"
+next_tab = "alt+."
+focus_pane_left = "alt+left"
+focus_pane_down = "alt+down"
+focus_pane_up = "alt+up"
+focus_pane_right = "alt+right"
+
+# tmux < > swap-window.
+move_tab_previous = "prefix+<"
+move_tab_next = "prefix+>"
+
+# tmux -r H/J/K/L resize-pane.
+resize_pane_left = "prefix+shift+h"
+resize_pane_down = "prefix+shift+j"
+resize_pane_up = "prefix+shift+k"
+resize_pane_right = "prefix+shift+l"
+
+# tmux [ copy-mode. No last_tab action; last_pane is the closest to
+# tmux's last-window, and - is free since " splits.
+copy_mode = "prefix+["
+last_pane = "prefix+minus"
