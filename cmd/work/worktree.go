@@ -18,8 +18,8 @@ import (
 
 const prevWorktreeFile = ".previous"
 
-// worktree describes a directory under ~/w/<repo>/<branch>, or an issue
-// stub at ~/w/<repo>/<num>.
+// worktree describes a directory under ~/w/<repo>/<branch>, an issue
+// stub at ~/w/<repo>/<num>, or a repo's main checkout outside ~/w.
 type worktree struct {
 	Path   string    // absolute path
 	Repo   string    // <repo> component of ~/w/<repo>/<branch>
@@ -29,14 +29,18 @@ type worktree struct {
 	// Unmigrated marks a dir that still has only a legacy plan.toml. It
 	// is reported and otherwise ignored, never read or written.
 	Unmigrated bool
+	// Main marks the repo's main checkout, found through its worktrees
+	// under ~/w. It lives outside ~/w and is never removed.
+	Main bool
 }
 
 // String returns the user-facing "<repo>:<branch>" form. Never expose paths.
 func (w worktree) String() string { return w.Repo + ":" + w.Branch }
 
 // listWorktrees walks ~/w/*/* and returns discovered worktrees and issue
-// stubs, sorted by mtime ascending (newest last). Dot-directories at either
-// level (~/w/.trash, ~/w/<repo>/.x) are skipped. Enrichment (branch, mtime,
+// stubs, plus each repo's main checkout when it lives outside ~/w, sorted
+// by mtime ascending (newest last). Dot-directories at either level
+// (~/w/.trash, ~/w/<repo>/.x) are skipped. Enrichment (branch, mtime,
 // stub check) runs in parallel since each dir requires git execs.
 func listWorktrees() ([]worktree, error) {
 	matches, err := filepath.Glob(path.Join(defaultWorkDir, "*", "*"))
@@ -79,26 +83,68 @@ func listWorktrees() ([]worktree, error) {
 			rel, _ := plan.Subpath(defaultWorkDir, c.dir)
 			parts := strings.SplitN(rel, "/", 2)
 			wt := worktree{Path: c.dir, Repo: parts[0], Branch: parts[1]}
-			if b, err := exec.Command("git", "-C", c.dir, "symbolic-ref", "--short", "HEAD").Output(); err == nil {
-				wt.Branch = strings.TrimSpace(string(b))
-			}
-			if out, err := exec.Command("git", "-C", c.dir, "log", "-1", "--format=%ct").Output(); err == nil {
-				if secs, perr := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64); perr == nil {
-					wt.Mtime = time.Unix(secs, 0)
-				}
-			}
-			if wt.Mtime.IsZero() {
-				wt.Mtime = c.info.ModTime()
-			}
+			enrich(&wt, c.info.ModTime())
 			wt.Stub = plan.IsStub(c.dir)
 			wt.Unmigrated = plan.IsUnmigrated(c.dir)
 			wts[i] = wt
 		}(i, c)
 	}
 	wg.Wait()
+	wts = append(wts, mainCheckouts(wts)...)
 
 	sort.Slice(wts, func(i, j int) bool { return wts[i].Mtime.Before(wts[j].Mtime) })
 	return wts, nil
+}
+
+// enrich sets wt's branch from HEAD and its mtime from the last commit.
+// The branch keeps its dir name when HEAD is detached, and the mtime
+// falls back to fallback when the dir has no commits.
+func enrich(wt *worktree, fallback time.Time) {
+	if b, err := exec.Command("git", "-C", wt.Path, "symbolic-ref", "--short", "HEAD").Output(); err == nil {
+		wt.Branch = strings.TrimSpace(string(b))
+	}
+	if out, err := exec.Command("git", "-C", wt.Path, "log", "-1", "--format=%ct").Output(); err == nil {
+		if secs, perr := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64); perr == nil {
+			wt.Mtime = time.Unix(secs, 0)
+		}
+	}
+	if wt.Mtime.IsZero() {
+		wt.Mtime = fallback
+	}
+}
+
+// mainCheckouts returns the main checkout of each repo in wts that lives
+// outside ~/w. Git names it first in every worktree's list, so one
+// lookup per repo finds it.
+func mainCheckouts(wts []worktree) []worktree {
+	var mains []worktree
+	seen := map[string]bool{}
+	for _, wt := range wts {
+		if wt.Stub || wt.Unmigrated || seen[wt.Repo] {
+			continue
+		}
+		dir := mainWorktreePath(wt.Path)
+		if dir == "" {
+			continue
+		}
+		seen[wt.Repo] = true
+		if _, inside := plan.Subpath(defaultWorkDir, dir); inside {
+			continue
+		}
+		fi, err := os.Stat(dir)
+		if err != nil || !fi.IsDir() {
+			continue
+		}
+		m := worktree{Path: dir, Repo: wt.Repo, Branch: path.Base(dir), Main: true}
+		enrich(&m, fi.ModTime())
+		mains = append(mains, m)
+	}
+	return mains
+}
+
+// onDefault reports whether wt has its repo's default branch checked out.
+func (w worktree) onDefault() bool {
+	return w.Branch == "main" || w.Branch == "master"
 }
 
 // pickInventory shows an interactive select over the given items (using

@@ -11,6 +11,7 @@ func runLegend(_ *legendCmd) error {
 		{"glyph", "meaning"},
 		{roleWorktree.Sprint(iconWorktree), "worktree"},
 		{roleStub.Sprint(iconStub), "issue stub (not started)"},
+		{roleWorktree.Sprint(iconMain), "main checkout outside ~/w, off its default branch"},
 	}
 	for _, s := range []struct {
 		state

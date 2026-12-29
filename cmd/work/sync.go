@@ -368,6 +368,10 @@ func fetchAll(dryRun bool, pushes *[]footersync.Push) error {
 			stubs = append(stubs, wt.Path)
 			continue
 		}
+		// Main checkouts hold no plan, and sync never removes them.
+		if wt.Main {
+			continue
+		}
 		if wt.Unmigrated {
 			unmigrated++
 			continue
