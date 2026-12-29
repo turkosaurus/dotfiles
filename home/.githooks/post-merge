@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+
+# Global post-merge hook. core.hooksPath points every repo here, which
+# hides repo-local hooks, so this runs the repo's own post-merge hook
+# first. Then rebuild-work rebuilds work if this merge changed cmd/work
+# in ~/dotfiles. git ignores a post-merge exit status.
+
+local_hook="$(git rev-parse --git-common-dir)/hooks/post-merge"
+if [[ -x "$local_hook" ]]; then
+  "$local_hook" "$@"
+fi
+
+"$(dirname "$0")/rebuild-work"

@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+
+# Global post-rewrite hook. git runs it after `commit --amend` ("amend")
+# and after a rebase ("rebase"), which is how `git pull --rebase` and
+# dotsync's pull update a branch; those never run post-merge. It runs
+# the repo's own post-rewrite hook first, passing on the rewritten-commit
+# list git gives on stdin. After a rebase, rebuild-work rebuilds work if
+# cmd/work changed in ~/dotfiles. git ignores a post-rewrite exit status.
+
+local_hook="$(git rev-parse --git-common-dir)/hooks/post-rewrite"
+if [[ -x "$local_hook" ]]; then
+  "$local_hook" "$@"
+fi
+
+if [[ ${1:-} == rebase ]]; then
+  "$(dirname "$0")/rebuild-work"
+fi

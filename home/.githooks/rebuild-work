@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+
+# rebuild-work rebuilds work when the update git just made to ~/dotfiles
+# changed cmd/work, so the installed binary always matches main. The
+# post-merge and post-rewrite hooks call it after a pull, merge or
+# rebase. It is not a hook itself. It never fails the git command:
+# every path exits 0.
+
+# Only the main checkout, never a worktree or another repo.
+if ! top=$(git rev-parse --show-toplevel 2>/dev/null); then
+  exit 0
+fi
+if ! dotfiles=$(cd "$HOME/dotfiles" 2>/dev/null && pwd -P); then
+  exit 0
+fi
+if [[ $(cd "$top" && pwd -P) != "$dotfiles" ]]; then
+  exit 0
+fi
+
+# ORIG_HEAD is where the branch stood before the merge or rebase.
+if ! git rev-parse -q --verify ORIG_HEAD >/dev/null; then
+  exit 0
+fi
+if git diff --quiet ORIG_HEAD HEAD -- cmd/work; then
+  exit 0
+fi
+if ! command -v work >/dev/null; then
+  echo "rebuild-work: cmd/work changed but work isn't on PATH; build it by hand" >&2
+  exit 0
+fi
+echo "rebuild-work: cmd/work changed, rebuilding work" >&2
+if ! work install; then
+  echo "rebuild-work: work install failed; run it by hand" >&2
+fi
+exit 0
