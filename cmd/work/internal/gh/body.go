@@ -2,7 +2,6 @@ package gh
 
 import (
 	"fmt"
-	"os/exec"
 	"regexp"
 	"strings"
 )
@@ -31,7 +30,7 @@ func Body(url string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read body: %w", err)
 	}
-	out, err := exec.Command("gh", kind, "view", url,
+	out, err := ghCommand(kind, "view", url,
 		"--json", "body", "--jq", ".body").Output()
 	if err != nil {
 		return "", fmt.Errorf("gh %s view %s: %w", kind, url, err)
@@ -46,7 +45,7 @@ func SetBody(url, body string) error {
 	if err != nil {
 		return fmt.Errorf("set body: %w", err)
 	}
-	cmd := exec.Command("gh", kind, "edit", url, "--body-file", "-")
+	cmd := ghCommand(kind, "edit", url, "--body-file", "-")
 	cmd.Stdin = strings.NewReader(body)
 	// gh's message goes into the error, for the caller to show.
 	var stderr strings.Builder

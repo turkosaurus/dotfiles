@@ -65,6 +65,25 @@ func TestParseFooterKeepsLocalJobs(t *testing.T) {
 	assert.Equal(t, want, back)
 }
 
+func TestParseFooterLostJobs(t *testing.T) {
+	local := plan.PR{
+		Change: []plan.Item{{Action: "roll", Jobs: []string{"prod-apply"}},
+			{Action: "gone", Jobs: []string{"a", "b"}}, {Action: "plain"}},
+		Deploy: []plan.Item{{Action: "roll", Jobs: []string{"other"}}},
+	}
+	// changes: roll is kept; changes: gone and deploy: roll are not.
+	remote := plan.PR{Change: []plan.Item{{Action: "roll"}, {Action: "plain"}},
+		Deploy: []plan.Item{{Action: "rolled"}}}
+	got := Parse(renderPR(remote, nil)).LostJobs(PRChecklist(&local))
+	assert.Equal(t, []LostJob{
+		{Job: "a", Item: "changes: gone"},
+		{Job: "b", Item: "changes: gone"},
+		{Job: "other", Item: "deploy: roll"},
+	}, got)
+	assert.Empty(t, Parse(renderPR(local, nil)).LostJobs(PRChecklist(&local)),
+		"an unchanged list loses nothing")
+}
+
 func TestParseLegacyFooter(t *testing.T) {
 	// A footer as older versions rendered it: a job line under one item
 	// and a job script under another.

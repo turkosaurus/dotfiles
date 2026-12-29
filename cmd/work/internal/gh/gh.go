@@ -72,7 +72,7 @@ func asRateLimit(err error) *rateLimitError {
 // time. Returns the zero value if the call fails — rateLimitError handles
 // that gracefully.
 func rateLimitReset() time.Time {
-	client, err := api.DefaultRESTClient()
+	client, err := restClient()
 	if err != nil {
 		return time.Time{}
 	}
@@ -138,7 +138,7 @@ type BranchPR struct {
 // PRForBranch returns the most recent PR from this repo for the given head
 // branch, or nil if none exists.
 func PRForBranch(owner, repo, branch string) (*BranchPR, error) {
-	client, err := api.DefaultGraphQLClient()
+	client, err := graphQLClient()
 	if err != nil {
 		return nil, fmt.Errorf("gh client: %w", err)
 	}
@@ -200,7 +200,7 @@ func Issue(rawURL string) (plan.Issue, []PRRef, error) {
 		return plan.Issue{}, nil, fmt.Errorf("issue: %w", err)
 	}
 
-	client, err := api.DefaultGraphQLClient()
+	client, err := graphQLClient()
 	if err != nil {
 		return plan.Issue{}, nil, fmt.Errorf("gh client: %w", err)
 	}
@@ -265,7 +265,7 @@ func PR(rawURL string) (plan.PR, []IssueRef, error) {
 		return plan.PR{}, nil, fmt.Errorf("pr: %w", err)
 	}
 
-	client, err := api.DefaultGraphQLClient()
+	client, err := graphQLClient()
 	if err != nil {
 		return plan.PR{}, nil, fmt.Errorf("gh client: %w", err)
 	}
@@ -355,7 +355,7 @@ func PR(rawURL string) (plan.PR, []IssueRef, error) {
 // OpenPRs returns the viewer's open PRs, most recently updated
 // first, in one GraphQL call.
 func OpenPRs() ([]PRRef, error) {
-	client, err := api.DefaultGraphQLClient()
+	client, err := graphQLClient()
 	if err != nil {
 		return nil, fmt.Errorf("gh client: %w", err)
 	}

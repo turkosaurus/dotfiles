@@ -44,6 +44,22 @@ func (l *live) NewWriter() io.Writer {
 	return f
 }
 
+// spinner returns a spinner showing text on its own writer. Without a
+// terminal it is never started: no frame would be seen, and pterm's
+// spinner goroutine races with Stop. Its final line still lands.
+func (l *live) spinner(text string) *pterm.SpinnerPrinter {
+	sp := pterm.DefaultSpinner.WithText(text).WithWriter(l.NewWriter())
+	if l.multi == nil {
+		return sp
+	}
+	started, err := sp.Start()
+	if err != nil {
+		log.Debug("spinner.Start", log.Args("err", err))
+		return sp
+	}
+	return started
+}
+
 // stop ends the live area. Without a terminal it prints each spinner's
 // and bar's final line to stderr.
 func (l *live) stop() {

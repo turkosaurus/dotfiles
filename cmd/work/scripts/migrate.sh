@@ -13,7 +13,9 @@
 #      issues and PRs are dropped, and tasks[] become checklist items
 #      (each task's first non-empty line, footnote marker stripped and
 #      duplicates dropped, becomes an unchecked deliverable on the first
-#      issue, or a change item on the first PR when there is no issue),
+#      issue, or a change item on the first PR when there is no issue;
+#      a task's later lines, and duplicates, stay only in the backup,
+#      and each shortened task gets a note),
 #   2. stage .work/meta.toml and .work/review.toml in a temp tree and
 #      check them with the work binary (meta get, validate),
 #   3. copy plan.toml byte-for-byte to .work/plan.toml.bak,
@@ -148,13 +150,14 @@ wk() {
   WORK_CONFIG=$cfg XDG_CONFIG_HOME=$tmp/xdg "$bin" "$@"
 }
 
-# convert: legacy plan JSON -> {plan, texts, dest}. plan is the full new
-# plan (review comments included); texts are the converted tasks; dest
-# says where they went.
+# convert: legacy plan JSON -> {plan, texts, tasks, dest}. plan is the
+# full new plan (review comments included); texts are the converted
+# tasks; tasks holds, per text, how many of its tasks' non-empty lines
+# did not make it into the text (lines after the first, and every line
+# of a task merged into it as a duplicate); dest says where they went.
 read -r -d '' convert <<'JQ'
-def head_line:
-  split("\n") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))
-  | (.[0] // "");
+def lines:
+  split("\n") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0));
 def clean:
   if test("\\[\\^[^\\]]*\\]\\s*$")
   then sub("\\s*\\[\\^[^\\]]*\\]\\s*$"; "") | clean
@@ -164,8 +167,13 @@ def clean:
   then error("a PR with no url has review comments") else . end
 | .pr = ($prs | map(select((.url // "") != "")))
 | .issue = ((.issue // []) | map(select((.url // "") != "")))
-| ((.tasks // []) | map(head_line | clean) | map(select(length > 0))
-  | reduce .[] as $t ([]; if index([$t]) then . else . + [$t] end)) as $texts
+| ((.tasks // []) | map(lines | {text: ((.[0] // "") | clean), n: length})
+  | map(select(.text | length > 0))
+  | reduce .[] as $t ([];
+      if any(.[]; .text == $t.text)
+      then map(if .text == $t.text then .lost += $t.n else . end)
+      else . + [{text: $t.text, lost: ($t.n - 1)}] end)) as $tasks
+| ($tasks | map(.text)) as $texts
 | if any($texts[]; contains("<!-- work:footer -->")
     or contains("<!-- /work:footer -->"))
   then error("a task contains a footer delimiter") else . end
@@ -188,7 +196,7 @@ def clean:
 | del(.tasks)
 | if (.due // "") == "" then del(.due) else . end
 | .path = $rel + "/.work/meta.toml"
-| {plan: ., texts: $texts, dest: $dest}
+| {plan: ., texts: $texts, tasks: $tasks, dest: $dest}
 JQ
 
 # norm: drop the stored path and empty values, so nil and [] (and ""
@@ -334,6 +342,7 @@ install_one() {
 
 migrated=0
 skipped=0
+shortened=0
 failed=()
 kept=()
 found=0
@@ -402,13 +411,23 @@ for dir in "$workdir"/*/*/; do
   wrap=$tmp/$rel.json
   n=$(jq '.texts | length' "$wrap")
   if ((n > 0)); then
+    placed=1
     if jq -e '.dest == ""' "$wrap" >/dev/null; then
       echo "$srel: $n task(s) with no issue or PR; kept only in .work/plan.toml.bak"
       kept+=("$srel: $n task(s)")
+      placed=0
     else
       echo "$srel: $n task(s) -> $(jq -a '.dest' "$wrap")"
     fi
-    jq -a '.texts[]' "$wrap" | sed 's/^/    /'
+    # Each text is one JSON string line (-a escapes the rest), then
+    # the count of its task lines the conversion left out.
+    while IFS= read -r text && IFS= read -r lost; do
+      echo "    $text"
+      if ((placed && lost > 0)); then
+        echo "    note: $lost line(s) of this task kept only in .work/plan.toml.bak"
+        shortened=$((shortened + 1))
+      fi
+    done < <(jq -a '.tasks[] | .text, .lost' "$wrap")
   fi
 
   if ((dry)); then
@@ -446,6 +465,7 @@ echo "failed:   ${#failed[@]}"
 for f in "${failed[@]}"; do
   echo "  $f"
 done
+echo "tasks shortened, the rest kept only in .work/plan.toml.bak: $shortened"
 echo "tasks kept only in .work/plan.toml.bak: ${#kept[@]} plan(s)"
 for k in "${kept[@]}"; do
   echo "  $k"

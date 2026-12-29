@@ -114,6 +114,7 @@ const (
 	MergedOpen              // a closing PR merged, the issue is open; the PR
 	Failed                  // a GitHub lookup failed; the error
 	Closable                // the issue is ready to close
+	Unlinked                // an import dropped a local job link; job (item)
 )
 
 // Outcome is one thing a footer pass did. URL is the issue or PR, or a
@@ -459,12 +460,17 @@ func (ps *footerPass) sync(t *footerTarget) (Push, bool) {
 		return Push{}, false
 	}
 	if r.Import {
-		if err := footer.Parse(remote).Apply(t.list); err != nil {
+		parsed := footer.Parse(remote)
+		lost := parsed.LostJobs(t.list)
+		if err := parsed.Apply(t.list); err != nil {
 			rep.add(Conflict, t.url, "cannot import footer: "+err.Error())
 			return Push{}, false
 		}
 		h.dirty = true
 		rep.add(Imported, t.url, fmt.Sprintf("%d items", t.list.Len()))
+		for _, l := range lost {
+			rep.add(Unlinked, t.url, fmt.Sprintf("%s (%s)", l.Job, l.Item))
+		}
 	}
 	t.list.SetChecks(r.Local)
 	for _, k := range r.PullChanges {
