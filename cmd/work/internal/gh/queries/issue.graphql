@@ -4,6 +4,7 @@ query($owner: String!, $repo: String!, $number: Int!) {
       title
       url
       closed
+      stateReason
       closedByPullRequestsReferences(first: 10) {
         nodes { number title url isDraft }
       }

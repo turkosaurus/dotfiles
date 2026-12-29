@@ -3,19 +3,17 @@ package main
 import (
 	"os/exec"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestIsGitWorktree(t *testing.T) {
 	plain := t.TempDir()
-	if isGitWorktree(plain) {
-		t.Errorf("isGitWorktree(%q) = true, want false for a plain dir", plain)
-	}
+	assert.False(t, isGitWorktree(plain), "plain dir %q", plain)
 
 	repo := t.TempDir()
-	if out, err := exec.Command("git", "init", repo).CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v: %s", err, out)
-	}
-	if !isGitWorktree(repo) {
-		t.Errorf("isGitWorktree(%q) = false, want true for a git repo", repo)
-	}
+	out, err := exec.Command("git", "init", repo).CombinedOutput()
+	require.NoError(t, err, "git init: %s", out)
+	assert.True(t, isGitWorktree(repo), "git repo %q", repo)
 }
