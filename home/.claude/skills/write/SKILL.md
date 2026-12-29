@@ -37,6 +37,15 @@ Use structured data wherever possible, such as bulleted facts anchored to eviden
 
 [^docs]: https://docs.github.com/en/get-started/writing-on-github/getting-started-with-writing-and-formatting-on-github/basic-writing-and-formatting-syntax#footnotes
 
+### comments
+- code comments should always be fully idiomatic to the language
+- don't explain: assume comment reader can also read code; fix code if unreadable
+- don't narrate: never describe changes, only present state
+- be timeless: prefer enduring truth(s) of the relationship(s) over naming specific incidents (exception: upstream bugs, etc.)
+- be relevant: update or delete irrelevant or stale comments
+- be sure: no guessing; guarantees go into tests
+- be surgical: don't rewrite human content with heavy edits; apply surgical changes where needed
+
 ### communication
 
 _DMs, IM, email_
