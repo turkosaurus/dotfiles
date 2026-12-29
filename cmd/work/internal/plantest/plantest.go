@@ -4,6 +4,7 @@
 package plantest
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -96,4 +97,19 @@ func PRLookup(t *testing.T, prs map[string]plan.PR) func(string) (plan.PR, []gh.
 		}
 		return p, nil, nil
 	}
+}
+
+// IsolateHome points HOME and plan.WorkDir at a fresh temp dir, so no
+// test in the calling package can read or write the real ~/w. Removing
+// the dir is the OS's job; tests never delete.
+func IsolateHome() error {
+	dir, err := os.MkdirTemp("", "work-test-")
+	if err != nil {
+		return fmt.Errorf("temp home: %w", err)
+	}
+	if err := os.Setenv("HOME", dir); err != nil {
+		return fmt.Errorf("set HOME: %w", err)
+	}
+	plan.WorkDir = filepath.Join(dir, "w")
+	return nil
 }
