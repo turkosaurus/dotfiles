@@ -37,8 +37,12 @@ func runIsolated(m *testing.M) int {
 }
 
 // isolate points HOME, WORK_CONFIG, XDG_CONFIG_HOME, and the work dir
-// into tmp, with an empty config file.
+// into tmp, with an empty config file. It drops an inherited $WORK_NEXT
+// so no test writes the caller's cd-target file.
 func isolate(tmp string) error {
+	if err := os.Unsetenv(nextEnv); err != nil {
+		return fmt.Errorf("isolate: %w", err)
+	}
 	home := filepath.Join(tmp, "home")
 	xdg := filepath.Join(tmp, "xdg")
 	cfg := filepath.Join(tmp, "config.toml")

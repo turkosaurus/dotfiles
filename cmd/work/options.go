@@ -192,7 +192,8 @@ func init() {
 	pterm.Success.Prefix.Text = " OK  "
 
 	// Route all pterm output to stderr, so stdout carries only data:
-	// tables, plans, receipts, and command lines meant to be piped.
+	// tables, plans, receipts, command lines meant to be piped, and the
+	// `work init` function the shell evals.
 	pterm.Debug.Writer = os.Stderr
 	pterm.Info.Writer = os.Stderr
 	pterm.Warning.Writer = os.Stderr

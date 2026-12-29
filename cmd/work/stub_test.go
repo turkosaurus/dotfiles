@@ -23,6 +23,7 @@ func tempWorkDir(t *testing.T) string {
 	t.Helper()
 	dir := plantest.WorkDir(t)
 	plantest.Swap(t, &defaultWorkDir, dir)
+	t.Setenv(nextEnv, filepath.Join(t.TempDir(), "next"))
 	return dir
 }
 
@@ -254,10 +255,11 @@ func TestNewFromStubRefuses(t *testing.T) {
 	}
 }
 
-// nextPath returns what emitPath last wrote, or "" when nothing was.
+// nextPath returns what emitPath last wrote to $WORK_NEXT, or "" when
+// nothing was.
 func nextPath(t *testing.T) string {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(defaultWorkDir, nextFile))
+	data, err := os.ReadFile(os.Getenv(nextEnv))
 	if os.IsNotExist(err) {
 		return ""
 	}

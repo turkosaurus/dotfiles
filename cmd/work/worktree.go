@@ -245,13 +245,8 @@ func readPrevious() (string, error) {
 	return p, nil
 }
 
-// nextFile is where the shell shim reads the next cd-target from. Written
-// by writeNextPath at the end of any command that navigates. Using a file
-// (not stdout) keeps `work`'s stdout free for pipes and grep.
-const nextFile = ".next"
-
-// emitPath records target as the next cd-target for the shell shim to
-// consume. Also stashes the current cwd as `previous` so `work -` can
+// emitPath records target as the next cd-target for the shell function
+// from `work init` to consume. Also stashes the current cwd as `previous` so `work -` can
 // return to it.
 func emitPath(target string) {
 	if cwd, err := os.Getwd(); err == nil {
@@ -264,10 +259,17 @@ func emitPath(target string) {
 	writeNextPath(target)
 }
 
-// writeNextPath writes target to ~/w/.next without touching .previous. Used
-// by runPrev (which is jumping back and shouldn't overwrite its own history).
+// writeNextPath writes target to $WORK_NEXT without touching .previous.
+// Used by runPrev, which is jumping back and shouldn't overwrite its own
+// history. Without $WORK_NEXT (no shell function from `work init`) there
+// is nowhere to send the cd, so it only logs at debug level.
 func writeNextPath(target string) {
-	p := path.Join(defaultWorkDir, nextFile)
+	p := os.Getenv(nextEnv)
+	if p == "" {
+		log.Debug("no cd: $"+nextEnv+" unset; see `work init`",
+			log.Args("target", target))
+		return
+	}
 	if err := os.WriteFile(p, []byte(target+"\n"), plan.FileMode); err != nil {
 		pterm.Warning.Printfln("writeNextPath: could not write %s: %v", p, err)
 	}
