@@ -203,11 +203,23 @@
           }
         ]
       }
+    ],
+    "TaskCompleted": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/bin/tmux-notify"
+          }
+        ]
+      }
     ]
   },
   "enabledPlugins": {
     "gopls-lsp@claude-plugins-official": true,
-    "rust-analyzer-lsp@claude-plugins-official": true
+    "rust-analyzer-lsp@claude-plugins-official": true,
+    "superpowers@claude-plugins-official": true
   },
   "spinnerVerbs": {
     "mode": "replace",
@@ -229,12 +241,5 @@
       ]
     }
   },
-  "extraKnownMarketplaces": {
-    "lantern": {
-      "source": {
-        "source": "directory",
-        "path": "/Users/scrubjay/w/skills/jay-update-freshdesk-mcp-readonly"
-      }
-    }
-  }
+  "extraKnownMarketplaces": {}
 }

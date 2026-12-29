@@ -142,7 +142,16 @@ done
 merge_claude_settings () {
     local base="$HOME/.claude/settings.base.json"
     local live="$HOME/.claude/settings.json"
+    local private="$HOME/.claude/settings.private.json"
+    local overlay=()
     local tmp
+
+    # settings.private.json is gitignored: it holds settings that must
+    # not land in this public repo. Applied after the base, it replaces
+    # each key it sets whole, so it must carry every entry of that key.
+    if [[ -f "$private" ]]; then
+        overlay=("$private")
+    fi
 
     if [[ ! -f "$base" ]]; then
         debug "no $base; skipping claude settings merge"
@@ -185,7 +194,7 @@ merge_claude_settings () {
         sandbox:                .[1].sandbox,
         mcpServers:             .[1].mcpServers,
         extraKnownMarketplaces: .[1].extraKnownMarketplaces
-    }' "$live" "$base" >"$tmp"; then
+    } + (.[2] // {})' "$live" "$base" "${overlay[@]}" >"$tmp"; then
         rm -f "$tmp"
         error "claude settings merge failed; $live left as it was"
         return 1
