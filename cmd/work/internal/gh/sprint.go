@@ -3,8 +3,6 @@ package gh
 import (
 	"fmt"
 	"time"
-
-	"github.com/cli/go-gh/v2/pkg/api"
 )
 
 // ProjectItem mirrors the subset of `gh project item-list --format json` we
@@ -32,7 +30,7 @@ type ProjectItemContent struct {
 // Login queries `{ viewer { login } }` and returns the
 // authenticated user's handle. Used to expand "@me" in config.sprint.assignees.
 func Login() (string, error) {
-	client, err := api.DefaultGraphQLClient()
+	client, err := graphQLClient()
 	if err != nil {
 		return "", fmt.Errorf("gh client: %w", err)
 	}
@@ -111,7 +109,7 @@ type sprintSearchResponse struct {
 // of the first assignee returns successfully — used by callers to advance
 // a progress bar to "server has replied" before all pagination completes.
 func SprintItems(owner string, num int, assignees []string, onFirstReply func()) ([]ProjectItem, error) {
-	client, err := api.DefaultGraphQLClient()
+	client, err := graphQLClient()
 	if err != nil {
 		return nil, fmt.Errorf("gh client: %w", err)
 	}

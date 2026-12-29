@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -110,10 +111,9 @@ func branchOffMainDir(repo, branch string) (string, error) {
 		return "", fmt.Errorf("new -b: %w", err)
 	}
 
-	repos := reposDir()
-	repoDir := path.Join(repos, repo)
-	if fi, err := os.Stat(repoDir); err != nil || !fi.IsDir() {
-		return "", fmt.Errorf("new -b: repo %q not found under %s", repo, repos)
+	repoDir, err := repoClone(repo)
+	if err != nil {
+		return "", fmt.Errorf("new -b: %w", err)
 	}
 
 	wtDir := path.Join(defaultWorkDir, repo, branchSlug(branch))
@@ -313,6 +313,29 @@ var prOrigin = originOwnerRepo
 // reposDir is reposRoot, swapped out by tests.
 var reposDir = reposRoot
 
+// repoClone returns the checkout new worktrees of repo branch from: the
+// clone at <path.repos>/<repo>, else the repo's main checkout found
+// through the current dir or a worktree under ~/w/<repo>.
+func repoClone(repo string) (string, error) {
+	dir := path.Join(reposDir(), repo)
+	if isDir(dir) {
+		return dir, nil
+	}
+	if cur, err := currentRepoName(); err == nil && cur == repo {
+		if m := mainWorktreePath("."); isDir(m) {
+			return m, nil
+		}
+	}
+	matches, _ := filepath.Glob(path.Join(defaultWorkDir, repo, "*"))
+	for _, wt := range matches {
+		if m := mainWorktreePath(wt); isDir(m) {
+			return m, nil
+		}
+	}
+	return "", fmt.Errorf("repo %q not found under %s or through ~/w/%s",
+		repo, reposDir(), repo)
+}
+
 // newFromPR checks out a same-repo PR's head branch as a worktree at
 // ~/w/<repo>/<branch slug>, tracking origin, and records the PR in its
 // plan. An existing worktree is just navigated to. Fork PRs are refused.
@@ -342,9 +365,9 @@ func newFromPR(prURL string) error {
 	if _, err := strconv.Atoi(branch); err == nil {
 		return fmt.Errorf("new: head branch %s would collide with issue stub %s/%s", branch, repo, branch)
 	}
-	repoDir := path.Join(reposDir(), repo)
-	if fi, err := os.Stat(repoDir); err != nil || !fi.IsDir() {
-		return fmt.Errorf("new: repo %q not found under %s", repo, reposDir())
+	repoDir, err := repoClone(repo)
+	if err != nil {
+		return fmt.Errorf("new: %w", err)
 	}
 	// Only the owner tells two repos of one name apart; never fetch
 	// into, or navigate to, a clone of someone else's repo.

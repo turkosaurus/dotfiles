@@ -25,10 +25,12 @@ import (
 // nothing to sync) and just runs the sprint fetch + reconcile, so a
 // resync works without having to cd back to a branch.
 func runSprintOnly(dryRun bool) error {
-	spinner, _ := pterm.DefaultSpinner.WithText("syncing sprint").Start()
+	area := startLive()
+	spinner := area.spinner("syncing sprint")
 	sprintRes := fetchSprint(nil)
 	sprintOut, sprintActions, serr := planSprint(sprintRes, dryRun)
 	stopSprintSpinner(spinner, sprintRes, serr)
+	area.stop()
 	sprintOut.flushLines()
 	if serr != nil {
 		return serr
@@ -47,10 +49,10 @@ func runSprintOnly(dryRun bool) error {
 func runSync(c *syncCmd) error {
 	syncErrors = 0
 	pushes, err := fetch(c.All, c.DryRun)
-	rep, uerr := footerSyncer(os.Stdout).Offer(footersync.Live(pushes), tty.Stdin(), confirmYes)
-	printFooterReport(os.Stdout, rep)
+	rep, uerr := footerSyncer(os.Stderr).Offer(footersync.Live(pushes), tty.Stdin(), confirmYes)
+	printFooterReport(os.Stderr, rep)
 	if uerr != nil {
-		printSyncError(os.Stdout, "%v", uerr)
+		printSyncError(os.Stderr, "%v", uerr)
 	}
 	if err == nil && syncErrors > 0 {
 		return errPrinted
@@ -98,18 +100,23 @@ func fetchOne(dryRun bool, pushes *[]footersync.Push) error {
 	// An issue stub has no git to sync; it holds its issue's footer.
 	if wt.Stub {
 		if !dryRun {
-			ps, rep, err := footerSyncer(os.Stdout).Fetch([]string{wt.Path}, nil)
-			printFooterReport(os.Stdout, rep)
+			ps, rep, err := footerSyncer(os.Stderr).Fetch([]string{wt.Path}, nil)
+			printFooterReport(os.Stderr, rep)
 			if err != nil {
-				printSyncError(os.Stdout, "footers %s: %v", wt, err)
+				printSyncError(os.Stderr, "footers %s: %v", wt, err)
 			}
 			*pushes = append(*pushes, ps...)
 		}
 		return runSprintOnly(dryRun)
 	}
 
-	created, err := ensurePlanFile(wt.Path, wt.Branch)
 	planPath := plan.PathFor(wt.Path)
+	if _, err := os.Stat(planPath); dryRun && os.IsNotExist(err) &&
+		!plan.IsUnmigrated(wt.Path) {
+		pterm.Info.Printfln("would seed .work/meta.toml in %s", wt)
+		return runSprintOnly(dryRun)
+	}
+	created, err := ensurePlanFile(wt.Path, wt.Branch)
 	switch {
 	case err != nil:
 		return fmt.Errorf("sync: %w", err)
@@ -132,18 +139,9 @@ func fetchOne(dryRun bool, pushes *[]footersync.Push) error {
 	// so their spinners render in distinct rows (no cursor collisions).
 	// Sprint fetch runs concurrently with syncRoot; reconcile still waits
 	// for syncRoot + auto-close so trackedPlans reads a consistent view.
-	multi := pterm.DefaultMultiPrinter
-	if _, err := multi.Start(); err != nil {
-		log.Debug("multi.Start", log.Args("err", err))
-	}
-	sprintSpinner, _ := pterm.DefaultSpinner.
-		WithText("syncing sprint").
-		WithWriter(multi.NewWriter()).
-		Start()
-	wtSpinner, _ := pterm.DefaultSpinner.
-		WithText(fmt.Sprintf("syncing %s", wt)).
-		WithWriter(multi.NewWriter()).
-		Start()
+	area := startLive()
+	sprintSpinner := area.spinner("syncing sprint")
+	wtSpinner := area.spinner(fmt.Sprintf("syncing %s", wt))
 
 	sprintCh := make(chan sprintFetchResult, 1)
 	go func() { sprintCh <- fetchSprint(nil) }()
@@ -169,27 +167,25 @@ func fetchOne(dryRun bool, pushes *[]footersync.Push) error {
 	// The sprint plan runs after footers and auto-close, so no plan error
 	// is known yet.
 	stopSprintSpinner(sprintSpinner, sprintRes, nil)
-	if _, err := multi.Stop(); err != nil {
-		log.Debug("multi.Stop", log.Args("err", err))
-	}
+	area.stop()
 
 	// Footers fetch after the PR/issue refresh and before auto-close,
 	// with the spinners stopped. Ticks are pulled; GitHub updates are
 	// offered once the fetch is done.
 	if !dryRun && res.err == nil {
-		ps, rep, err := footerSyncer(os.Stdout).Fetch([]string{wt.Path}, res.issues)
-		printFooterReport(os.Stdout, rep)
+		ps, rep, err := footerSyncer(os.Stderr).Fetch([]string{wt.Path}, res.issues)
+		printFooterReport(os.Stderr, rep)
 		if err != nil {
-			printSyncError(os.Stdout, "footers %s: %v", wt, err)
+			printSyncError(os.Stderr, "footers %s: %v", wt, err)
 		}
 		*pushes = append(*pushes, ps...)
 	}
 
 	// Auto-close the worktree when its PR reached a terminal state.
-	// Skipped in dry-run so `-d` is genuinely read-only. Done before
+	// Skipped in dry-run so `-n` is genuinely read-only. Done before
 	// planSprint so trackedPlans sees a consistent view.
 	if res.autoClose && !dryRun {
-		printAutoClose(os.Stdout, autoCloseWorktrees(os.Stdout,
+		printAutoClose(os.Stderr, autoCloseWorktrees(os.Stderr,
 			[]autoCloseCandidate{{wt, res.closeReason}},
 			autoCloseAllowed, autoCloseConfirm, closeMergedWorktree))
 	}
@@ -261,7 +257,7 @@ func applySprintChanges(res sprintFetchResult, out *sprintOutput, actions []spri
 		preApply := len(out.lines)
 		failed += applySprint(loudSprintActions(actions), out)
 		for _, l := range out.lines[preApply:] {
-			fmt.Print(l)
+			fmt.Fprint(os.Stderr, l)
 		}
 		if failed == 0 {
 			pterm.Success.Printfln("applied %d sprint change(s)", loud)
@@ -368,6 +364,10 @@ func fetchAll(dryRun bool, pushes *[]footersync.Push) error {
 			stubs = append(stubs, wt.Path)
 			continue
 		}
+		// Main checkouts hold no plan, and sync never removes them.
+		if wt.Main {
+			continue
+		}
 		if wt.Unmigrated {
 			unmigrated++
 			continue
@@ -408,12 +408,23 @@ func fetchAll(dryRun bool, pushes *[]footersync.Push) error {
 		}
 	}
 
+	// A dry run reports the plans it would seed and leaves those worktrees
+	// out of the fetch, since there is no plan to refresh.
+	unseeded := map[string]bool{}
 	for _, wt := range missing {
+		if dryRun {
+			pterm.Info.Printfln("would seed .work/meta.toml in %s", wt)
+			unseeded[wt.Path] = true
+			continue
+		}
 		if err := seedPlan(wt.Path, wt.Branch); err != nil {
 			pterm.Warning.Printfln("seed %s: %v", wt, err)
 			continue
 		}
-		pterm.Info.Printfln("seeded .work/meta.toml in %s", wt)
+		pterm.Success.Printfln("seeded .work/meta.toml in %s", wt)
+	}
+	if len(unseeded) > 0 {
+		wts = slices.DeleteFunc(wts, func(wt worktree) bool { return unseeded[wt.Path] })
 	}
 
 	// Two-bar layout via MultiPrinter so the worktree fetch and the sprint
@@ -421,19 +432,13 @@ func fetchAll(dryRun bool, pushes *[]footersync.Push) error {
 	// a 2-tick bar: 1/2 after fetch completes (network), 2/2 after
 	// reconcile completes (disk writes). All per-item output is buffered
 	// and printed after both bars stop.
-	multi := pterm.DefaultMultiPrinter
-	if _, err := multi.Start(); err != nil {
-		log.Debug("multi.Start", log.Args("err", err))
-	}
+	area := startLive()
 
 	// Sprint spinner first (top of the stacked MultiPrinter area), then the
 	// worktree progress bar below. WithRemoveWhenDone drops the bar frame
 	// on Stop so we can print an OK line in its place.
-	sprintSpinner, _ := pterm.DefaultSpinner.
-		WithText("syncing sprint").
-		WithWriter(multi.NewWriter()).
-		Start()
-	wtWriter := multi.NewWriter()
+	sprintSpinner := area.spinner("syncing sprint")
+	wtWriter := area.NewWriter()
 	wtBar, _ := pterm.DefaultProgressbar.
 		WithTotal(len(wts)).
 		WithTitle("worktrees").
@@ -471,9 +476,7 @@ func fetchAll(dryRun bool, pushes *[]footersync.Push) error {
 	sprintRes := <-sprintCh
 	sprintOut, sprintActions, serr := planSprint(sprintRes, dryRun)
 	stopSprintSpinner(sprintSpinner, sprintRes, serr)
-	if _, err := multi.Stop(); err != nil {
-		log.Debug("multi.Stop", log.Args("err", err))
-	}
+	area.stop()
 
 	// Now bars are down; flush all buffered output.
 	failed := 0
@@ -495,10 +498,10 @@ func fetchAll(dryRun bool, pushes *[]footersync.Push) error {
 				maps.Copy(fetched, r.out.issues)
 			}
 		}
-		ps, rep, err := footerSyncer(os.Stdout).Fetch(dirs, fetched)
-		printFooterReport(os.Stdout, rep)
+		ps, rep, err := footerSyncer(os.Stderr).Fetch(dirs, fetched)
+		printFooterReport(os.Stderr, rep)
 		if err != nil {
-			printSyncError(os.Stdout, "%v", err)
+			printSyncError(os.Stderr, "%v", err)
 		}
 		*pushes = append(*pushes, ps...)
 	}
@@ -512,7 +515,7 @@ func fetchAll(dryRun bool, pushes *[]footersync.Push) error {
 				cands = append(cands, autoCloseCandidate{r.wt, r.out.closeReason})
 			}
 		}
-		printAutoClose(os.Stdout, autoCloseWorktrees(os.Stdout, cands,
+		printAutoClose(os.Stderr, autoCloseWorktrees(os.Stderr, cands,
 			autoCloseAllowed, autoCloseConfirm, closeMergedWorktree))
 	}
 	sprintOut.flushLines()
@@ -690,7 +693,7 @@ func printFooterReport(w io.Writer, rep footersync.Report) {
 		switch o.Kind {
 		case footersync.Conflict, footersync.Aborted, footersync.Failed:
 			printSyncError(w, "%s", line)
-		case footersync.Drift, footersync.MergedOpen:
+		case footersync.Drift, footersync.MergedOpen, footersync.Unlinked:
 			pterm.Warning.WithWriter(w).Println(line)
 		case footersync.Closable:
 			pterm.Info.WithWriter(w).Println(line)
@@ -737,6 +740,8 @@ func footerLine(o footersync.Outcome) string {
 		return fmt.Sprintf("footer: %s merged but %s is still open", o.Reason, o.URL)
 	case footersync.Closable:
 		return "ready to close: " + o.URL
+	case footersync.Unlinked:
+		return fmt.Sprintf("footer: import of %s dropped job link %s", o.URL, o.Reason)
 	}
 	return fmt.Sprintf("footer: %s: %s", o.URL, o.Reason)
 }
@@ -880,7 +885,7 @@ func diffPlans(a, b plan.Plan, prURL string) string {
 	var parts []string
 
 	if a.Status != b.Status {
-		parts = append(parts, fmt.Sprintf("status: %s → %s", nonEmpty(string(a.Status)), nonEmpty(string(b.Status))))
+		parts = append(parts, transition("status", string(a.Status), string(b.Status)))
 	}
 
 	aPR, bPR := plan.PRByURL(a, prURL), plan.PRByURL(b, prURL)
@@ -896,12 +901,12 @@ func diffPlans(a, b plan.Plan, prURL string) string {
 	// mergeability so a merge shows up as "pr: OPEN → MERGED" rather than
 	// the noisier "pr: clean → unknown".
 	if aPR.URL != "" && bPR.URL != "" && aPR.State != bPR.State {
-		parts = append(parts, fmt.Sprintf("pr: %s → %s", nonEmpty(aPR.State), nonEmpty(bPR.State)))
+		parts = append(parts, transition("pr", aPR.State, bPR.State))
 	}
 	// PR: mergeability (only interesting while OPEN — merged/closed PRs
 	// intentionally report "unknown", already covered by the state line).
 	if aPR.URL != "" && bPR.URL != "" && bPR.State == "OPEN" && aPR.Mergeable != bPR.Mergeable {
-		parts = append(parts, fmt.Sprintf("pr: %s→%s", nonEmpty(aPR.Mergeable), nonEmpty(bPR.Mergeable)))
+		parts = append(parts, transition("mergeable", aPR.Mergeable, bPR.Mergeable))
 	}
 	// PR: title
 	if aPR.URL != "" && bPR.URL != "" && aPR.Title != bPR.Title {
@@ -959,11 +964,17 @@ func diffPlans(a, b plan.Plan, prURL string) string {
 	return strings.Join(parts, ", ")
 }
 
-func nonEmpty(s string) string {
-	if s == "" {
-		return "—"
+// transition describes a field changing from old to new for a sync note.
+// A first value has no arrow ("status: open"); a cleared one ends in
+// "[none]" ("mergeable: clean → [none]").
+func transition(label, old, new string) string {
+	switch {
+	case old == "":
+		return fmt.Sprintf("%s: %s", label, new)
+	case new == "":
+		return fmt.Sprintf("%s: %s → [none]", label, old)
 	}
-	return s
+	return fmt.Sprintf("%s: %s → %s", label, old, new)
 }
 
 func hasIssueURL(issues []plan.Issue, url string) bool {

@@ -224,6 +224,7 @@ func TestPrintFooterReportLevels(t *testing.T) {
 		{footersync.Drift, pterm.Warning, false},
 		{footersync.MergedOpen, pterm.Warning, false},
 		{footersync.Closable, pterm.Info, false},
+		{footersync.Unlinked, pterm.Warning, false},
 		{footersync.Conflict, pterm.Error, true},
 		{footersync.Aborted, pterm.Error, true},
 		{footersync.Failed, pterm.Error, true},
@@ -237,4 +238,35 @@ func TestPrintFooterReportLevels(t *testing.T) {
 		assert.Contains(t, out.String(), label, "kind %d", tt.kind)
 		assert.Equal(t, tt.err, syncErrors == 1, "kind %d counted", tt.kind)
 	}
+}
+
+func TestFooterLineNamesLostJob(t *testing.T) {
+	got := footerLine(footersync.Outcome{Kind: footersync.Unlinked,
+		URL: "https://github.com/o/r/issues/1", Reason: "roll-prod (deploy: roll)"})
+	assert.Equal(t, "footer: import of https://github.com/o/r/issues/1 "+
+		"dropped job link roll-prod (deploy: roll)", got)
+}
+
+func TestTransition(t *testing.T) {
+	assert.Equal(t, "mergeable: draft", transition("mergeable", "", "draft"))
+	assert.Equal(t, "mergeable: draft → clean", transition("mergeable", "draft", "clean"))
+	assert.Equal(t, "mergeable: clean → [none]", transition("mergeable", "clean", ""))
+}
+
+// TestSyncAllDryRunSeedsNothing checks that a dry run reports a worktree
+// with no plan instead of writing one.
+func TestSyncAllDryRunSeedsNothing(t *testing.T) {
+	tempWorkDir(t)
+	noGitHub(t, nil)
+	dir := filepath.Join(defaultWorkDir, "cloud", "fresh")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	out, err := exec.Command("git", "-C", dir, "init", "-q").CombinedOutput()
+	require.NoError(t, err, string(out))
+	var pushes []footersync.Push
+	require.NoError(t, fetchAll(true, &pushes), "fetchAll")
+	assert.NoFileExists(t, plan.PathFor(dir), "dry run seeded a plan")
+	// The real run seeds before it fetches; the fetch itself fails here
+	// because the repo has no remote, which this test doesn't need.
+	_ = fetchAll(false, &pushes)
+	assert.FileExists(t, plan.PathFor(dir), "real run did not seed")
 }

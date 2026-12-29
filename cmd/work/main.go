@@ -56,7 +56,7 @@ type mergeCmd struct{}
 
 type syncCmd struct {
 	All    bool `arg:"-a,--all" help:"sync every worktree and stub (default: current only)"`
-	DryRun bool `arg:"-d,--dry-run" help:"preview sprint changes without writing; offers no github updates"`
+	DryRun bool `arg:"-n,--dry-run" help:"preview the sync without writing; offers no github updates"`
 }
 
 func (args) Description() string {

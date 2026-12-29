@@ -5,12 +5,12 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 
 	"atomicgo.dev/keyboard/keys"
 	"github.com/pterm/pterm"
-	"github.com/turkosaurus/dotfiles/cmd/work/internal/gh"
 	"github.com/turkosaurus/dotfiles/cmd/work/internal/plan"
 	"github.com/turkosaurus/dotfiles/cmd/work/internal/tty"
 )
@@ -20,7 +20,7 @@ type rmCmd struct {
 }
 
 type cleanCmd struct {
-	DryRun bool `arg:"-d,--dry-run" help:"show what would be removed"`
+	DryRun bool `arg:"-n,--dry-run" help:"show what would be removed"`
 }
 
 // runRm removes worktrees: .work/ is copied to ~/w/.trash, then git
@@ -32,6 +32,9 @@ func runRm(c *rmCmd) error {
 		wt, err := selectWorktree(c.Name)
 		switch {
 		case err == nil:
+			if wt.Main {
+				return fmt.Errorf("rm: %s is a main checkout; it is never removed", wt)
+			}
 			if !decideRm(wt) {
 				return fmt.Errorf("rm: cancelled")
 			}
@@ -48,7 +51,9 @@ func runRm(c *rmCmd) error {
 	if err != nil {
 		return fmt.Errorf("rm: %w", err)
 	}
-	items = applySprintFilter(items)
+	items = slices.DeleteFunc(applySprintFilter(items), func(it inventoryItem) bool {
+		return it.Worktree != nil && it.Worktree.Main
+	})
 	if len(items) == 0 {
 		return fmt.Errorf("rm: nothing matches the current filters")
 	}
@@ -89,6 +94,9 @@ func processRm(it inventoryItem) error {
 	if it.Worktree == nil || it.Worktree.Stub {
 		return fmt.Errorf("rm: not a worktree")
 	}
+	if it.Worktree.Main {
+		return fmt.Errorf("rm: %s is a main checkout; it is never removed", *it.Worktree)
+	}
 	wt := *it.Worktree
 	mainDir := mainWorktreePath(wt.Path)
 	trash, err := removeWithBackup(wt)
@@ -108,7 +116,8 @@ func processRm(it inventoryItem) error {
 
 // runClean walks all worktrees, collects ones whose PR is merged or closed and
 // whose tree is clean, previews them, and (unless --dry-run) confirms before
-// actually removing.
+// acting. Worktrees are removed; a main checkout is never removed, but
+// returns to its default branch and drops the finished one.
 func runClean(c *cleanCmd) error {
 	wts, err := listWorktrees()
 	if err != nil {
@@ -134,7 +143,7 @@ func runClean(c *cleanCmd) error {
 		go func(i int, wt worktree) {
 			defer wg.Done()
 			defer bar.Increment()
-			if wt.Branch == "main" || wt.Branch == "master" {
+			if wt.onDefault() {
 				checks[i] = check{wt: wt, skip: "main/master"}
 				return
 			}
@@ -147,7 +156,7 @@ func runClean(c *cleanCmd) error {
 				checks[i] = check{wt: wt, skip: "no origin"}
 				return
 			}
-			info, err := gh.PRForBranch(owner, repo, wt.Branch)
+			info, err := prBranchLookup(owner, repo, wt.Branch)
 			if err != nil {
 				checks[i] = check{wt: wt, skip: fmt.Sprintf("pr lookup: %v", err)}
 				return
@@ -186,30 +195,89 @@ func runClean(c *cleanCmd) error {
 		return nil
 	}
 
-	// Preview phase: list what will be removed.
+	// Preview phase: list what will be removed or switched.
 	for _, cand := range candidates {
-		pterm.Info.Printfln("would rm | %s:%s %s",
-			cand.wt.Repo, cand.wt.Branch, cand.label)
+		pterm.Info.Printfln("would %s | %s:%s %s",
+			cleanVerb(cand.wt), cand.wt.Repo, cand.wt.Branch, cand.label)
 	}
 	if c.DryRun {
 		return nil
 	}
 
 	// Confirm phase.
-	if !confirm(fmt.Sprintf("remove %d worktrees?", len(candidates))) {
+	if !confirm(fmt.Sprintf("clean %d worktrees?", len(candidates))) {
 		return fmt.Errorf("clean cancelled")
 	}
 
-	// Remove phase.
+	// Act phase.
 	for _, cand := range candidates {
-		if err := cleanRemove(cand.wt); err != nil {
+		act := cleanRemove
+		if cand.wt.Main {
+			act = finishMain
+		}
+		if err := act(cand.wt); err != nil {
 			pterm.Warning.Printfln("FAIL %s: %v", cand.wt, err)
 			continue
 		}
-		pterm.Success.Printfln("rm | %s:%s %s",
-			cand.wt.Repo, cand.wt.Branch, cand.label)
+		pterm.Success.Printfln("%s | %s:%s %s",
+			cleanVerb(cand.wt), cand.wt.Repo, cand.wt.Branch, cand.label)
 	}
 	return nil
+}
+
+// cleanVerb names what clean does to wt in its preview and log lines.
+func cleanVerb(wt worktree) string {
+	if wt.Main {
+		return "switch"
+	}
+	return "rm"
+}
+
+// finishMain returns a main checkout from a finished branch to its
+// default branch, fast-forwards it, and deletes the finished branch.
+// Tests swap it to avoid git.
+var finishMain = gitFinishMain
+
+// gitFinishMain is finishMain against git. The delete uses branch -d, so
+// a branch whose commits never reached the default branch is kept.
+func gitFinishMain(wt worktree) error {
+	def, err := defaultBranch(wt.Path)
+	if err != nil {
+		return fmt.Errorf("finish %s: %w", wt, err)
+	}
+	steps := [][]string{
+		{"switch", def},
+		{"pull", "--ff-only"},
+		{"branch", "-d", wt.Branch},
+	}
+	for _, args := range steps {
+		cmd := exec.Command("git", append([]string{"-C", wt.Path}, args...)...)
+		cmd.Stdout = os.Stderr
+		cmd.Stderr = os.Stderr
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+		}
+	}
+	return nil
+}
+
+// defaultBranch returns the local name of origin's default branch for the
+// repo at dir: origin/HEAD when set, else main, else master.
+func defaultBranch(dir string) (string, error) {
+	out, err := exec.Command("git", "-C", dir,
+		"symbolic-ref", "--short", "refs/remotes/origin/HEAD").Output()
+	if err == nil {
+		if b, ok := strings.CutPrefix(strings.TrimSpace(string(out)), "origin/"); ok {
+			return b, nil
+		}
+	}
+	for _, b := range []string{"main", "master"} {
+		ref := "refs/remotes/origin/" + b
+		if exec.Command("git", "-C", dir, "rev-parse", "--verify", "--quiet", ref).Run() == nil {
+			return b, nil
+		}
+	}
+	return "", fmt.Errorf("no default branch: neither origin/main nor origin/master exists")
 }
 
 // selectWorktree resolves a target worktree from a name (empty → picker,

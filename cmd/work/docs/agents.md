@@ -13,7 +13,7 @@ Each has a `.work/` directory:
 - `review.toml`: incoming review comments, `[[pr.comment]]`, written by `work sync`.
 - `<job>.sh`, `<job>.log`: jobs (see Jobs).
 
-`plan.md` next to `.work/` is a human scratchpad. `work` never touches it; neither do you unless asked.
+`plan.md` next to `.work/` is the human's private notes: gitignored and never published. `work` never touches it; neither do you unless asked.
 
 ## Checklists
 
@@ -75,11 +75,13 @@ Review comment status: `open` (synced, no plan yet), `pending` (plan and reply d
 
 ## Syncing with GitHub
 
-`work sync -ay` fetches everything from GitHub: PRs, issues, review comments, sprint stubs, and ticks made on GitHub. It never writes to GitHub. When local checklist changes are waiting it prints a warning such as `--yes cannot approve github updates (2 pending)`; tell the user to run `work sync` on their terminal, which shows the diff and asks before writing. Never try to answer that prompt. Worktrees whose PR merged are removed only when the user syncs on a terminal; from your shell they are left in place with a `non-tty prohibited from removing worktrees` warning, which is expected.
+`work sync -a` fetches everything from GitHub: PRs, issues, review comments, sprint stubs, and ticks made on GitHub. From your shell it never writes to GitHub. When local checklist changes are waiting it prints a warning such as `non-tty prohibited from updating github (2 pending)`; tell the user to run `work sync` on their terminal, which shows the diff and asks before writing. Never try to answer that prompt. Worktrees whose PR merged or closed are removed only when the user syncs on a terminal; from your shell they are left in place with a `kept N worktrees … no terminal to confirm rm` warning, which is expected. Sprint changes that need confirming also wait for the user's sync.
+
+Never pass `-y` or `--yes` to `work`. It is the user's shortcut for their own prompts, and the harness denies it to you.
 
 GitHub's footer is the record. When a footer was changed on GitHub and the local checklist was not, sync imports GitHub's list (items and confirmations); a plan with no checklist that was never synced takes the footer GitHub has. A change on both sides is a conflict, reported with the diff, and nothing is written for that URL.
 
-Footers carry item text only. Jobs are local: a footer never names a job or holds a script, and an item imported from GitHub keeps the `jobs` of the local item with the same section and text. A new item from GitHub has no jobs. Sync never creates or changes `.work/<job>.sh`.
+Footers carry item text only. Jobs are local: a footer never names a job or holds a script, and an item imported from GitHub keeps the `jobs` of the local item with the same section and text. A new item from GitHub has no jobs, and an item GitHub renamed or removed takes its job links with it; sync names each link it drops, so you can attach the job again with `work meta put`. Sync never creates or changes `.work/<job>.sh`.
 
 `work sync -a` ends by listing your open PRs that no plan holds, as `work new <pr-url>` lines. It never creates them; mention them to the user rather than running them.
 
@@ -95,7 +97,7 @@ Anything that changes state outside the repo (deploys, migrations, bulk API call
    - Give every wait its bound up front (`info "waiting up to 15 min for superset to be stable"`) and report progress inside the loop, at least once a minute (`info "waiting for superset: 180s of 900s"`). A silent poll looks like a hang.
    - Silence a command's own output (`>/dev/null`, `2>/dev/null`) only when it would show a secret; otherwise let its progress through.
    - The template shows each of these.
-5. Check it with `bash -n .work/<job>.sh` and `shellcheck .work/<job>.sh`, then hand off: tell the user `work exec <job>`.
+5. Check it with `bash -n .work/<job>.sh` and `shellcheck --norc -s bash .work/<job>.sh`, the same check `work exec` shows the user, then hand off: tell the user `work exec <job>`.
 6. Afterwards read `.work/<job>.log`. A last line `reject: <reason>` means fix and hand off again; otherwise the log holds the output.
 
 The `Run? [y/N]` prompt is the consent. Do not add `LIVE`, `DRY_RUN`, or `--yes` gates that make `y` a no-op; to preview a payload, print it with `info` and send in the same run, or write a separate preview job.

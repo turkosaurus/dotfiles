@@ -4,3 +4,5 @@ home/.claude/settings.json
 cmd/work/work
 docs/superpowers
 home/.config/work/config.toml
+# credential caches written when testing with XDG_CONFIG_HOME=home/.config
+home/.config/github-copilot/

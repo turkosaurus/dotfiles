@@ -26,7 +26,11 @@ type Console struct {
 	In       io.Reader
 	Out, Err io.Writer
 	TTY      bool // in is a terminal a human answers on
-	Color    bool // highlight the script on out
+	Color    bool // highlight the script and color the job's output on out
+	// Height is the terminal's height in rows, 0 when unknown. A script
+	// listing too tall for it goes to Page, when set, instead of Out.
+	Height int
+	Page   func(listing []byte) error
 }
 
 // List creates workDir and returns the names of the jobs in it.
@@ -44,6 +48,10 @@ func List(workDir string) ([]string, error) {
 		// Older .work dirs hold lib.sh and template.sh, which are not
 		// jobs. An invalid name could carry terminal escapes.
 		if job == "lib" || job == "template" || plan.ValidJobName(job) != nil {
+			continue
+		}
+		// Exec refuses a symlinked job, so the picker never offers one.
+		if fi, err := os.Lstat(m); err != nil || fi.Mode()&os.ModeSymlink != 0 {
 			continue
 		}
 		jobs = append(jobs, job)
@@ -96,7 +104,7 @@ func Exec(dir, job string, dryRun bool, con Console) (int, error) {
 	if _, err := con.Err.Write(s.findings); err != nil {
 		return 0, fmt.Errorf("writing shellcheck output: %w", err)
 	}
-	if err := show(s.src, con.Out, con.Color); err != nil {
+	if err := show(s.src, job, con); err != nil {
 		return 0, fmt.Errorf("showing %s: %w", s.path, err)
 	}
 	if dryRun {
@@ -118,7 +126,7 @@ func Exec(dir, job string, dryRun bool, con Console) (int, error) {
 		return 125, nil
 	}
 
-	return run(s.path, s.src, s.logPath, con.In, con.Out)
+	return run(s.path, s.src, s.logPath, con.In, con.Out, con.Color)
 }
 
 // run runs src, the approved bytes of script, reading in, with its
@@ -128,7 +136,8 @@ func Exec(dir, job string, dryRun bool, con Console) (int, error) {
 // file swapped in before `source` can run.
 // It returns the job's exit code, or 128+signal when killed.
 // An error means the job never started.
-func run(script string, src []byte, logPath string, in io.Reader, out io.Writer) (int, error) {
+func run(script string, src []byte, logPath string, in io.Reader, out io.Writer,
+	color bool) (int, error) {
 	lib, err := libPipe()
 	if err != nil {
 		return 0, err
@@ -145,14 +154,21 @@ func run(script string, src []byte, logPath string, in io.Reader, out io.Writer)
 	// result, and a log close error cannot change it.
 	defer func() { _ = f.Close() }()
 
-	// One writer for both streams, so exec copies them in order.
-	w := io.MultiWriter(out, f)
+	// One writer for both streams, so exec copies them in order. The log
+	// copy drops escape sequences so it stays plain text.
+	w := io.MultiWriter(out, &plainWriter{w: f})
 	cmd := exec.Command("bash", "-c", string(src), script)
 	cmd.Stdin = in
 	cmd.Stdout = w
 	cmd.Stderr = w
 	cmd.ExtraFiles = []*os.File{lib}
-	cmd.Env = append(os.Environ(), "WORK_LIB=/dev/fd/3")
+	cmd.Env = append(withoutEnv(os.Environ(), shellStartup), "WORK_LIB=/dev/fd/3")
+	if color {
+		// The job writes to a pipe, so it can't see the terminal itself.
+		// Only lib.sh reads WORK_COLOR: a convention like CLICOLOR_FORCE
+		// would also color gh's JSON inside the job's own pipes.
+		cmd.Env = append(cmd.Env, "WORK_COLOR=1")
+	}
 	// A process the job backgrounds can hold the output pipe open
 	// after the job exits; stop waiting on it shortly after.
 	cmd.WaitDelay = 2 * time.Second
@@ -244,10 +260,11 @@ func openLog(logPath string) (*os.File, error) {
 	return f, nil
 }
 
-// read reads dir/.work/<job>.sh. The name must be a valid job name
-// and the script a regular file inside dir, so exec only shows and runs
-// a file the user keeps in the worktree. A missing script is
-// fs.ErrNotExist.
+// read reads dir/.work/<job>.sh. The name must be a valid job name,
+// .work a real directory, and the script a regular file inside dir,
+// neither of them a symlink even to a target inside dir, so exec only
+// shows and runs the file the user sees at that path. A missing script
+// is fs.ErrNotExist.
 func read(dir, job string) ([]byte, error) {
 	if err := plan.ValidJobName(job); err != nil {
 		return nil, err
@@ -258,6 +275,23 @@ func read(dir, job string) ([]byte, error) {
 		return nil, err
 	}
 	defer func() { _ = root.Close() }()
+	wi, err := root.Lstat(plan.DirName)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case wi.Mode()&os.ModeSymlink != 0:
+		return nil, fmt.Errorf("%s is a symlink", filepath.Join(dir, plan.DirName))
+	case !wi.IsDir():
+		return nil, fmt.Errorf("%s is not a directory", filepath.Join(dir, plan.DirName))
+	}
+	li, err := root.Lstat(rel)
+	if err != nil {
+		return nil, err
+	}
+	if li.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("%s is a symlink", p)
+	}
 	f, err := root.Open(rel)
 	if err != nil {
 		return nil, err
@@ -269,6 +303,10 @@ func read(dir, job string) ([]byte, error) {
 	}
 	if !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", p)
+	}
+	// A link swapped in between the Lstat and the open is caught here.
+	if !os.SameFile(li, fi) {
+		return nil, fmt.Errorf("%s changed while opening", p)
 	}
 	data, err := io.ReadAll(f)
 	if err != nil {
@@ -306,6 +344,8 @@ func checkChars(script string, src []byte) error {
 func lint(script string, src []byte) ([]byte, error) {
 	syntax := exec.Command("bash", "-n")
 	syntax.Stdin = bytes.NewReader(src)
+	// Checked with the shell options the job runs with; see run.
+	syntax.Env = withoutEnv(os.Environ(), shellStartup)
 	out, err := syntax.CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("syntax error in %s: %s: %w",
@@ -314,8 +354,12 @@ func lint(script string, src []byte) ([]byte, error) {
 	if _, err := exec.LookPath("shellcheck"); err != nil {
 		return nil, fmt.Errorf("shellcheck is required to check %s: %w", script, err)
 	}
-	cmd := exec.Command("shellcheck", "-s", "bash", "-")
+	// The user's .shellcheckrc and SHELLCHECK_OPTS could turn on
+	// external sources, pulling text from outside the script into the
+	// review. Only the script itself is checked.
+	cmd := exec.Command("shellcheck", "--norc", "-s", "bash", "-")
 	cmd.Stdin = bytes.NewReader(src)
+	cmd.Env = withoutEnv(os.Environ(), func(k string) bool { return k == "SHELLCHECK_OPTS" })
 	// Findings exit non-zero and are only advice; so is a failed run.
 	out, err = cmd.CombinedOutput()
 	var ee *exec.ExitError
@@ -325,15 +369,67 @@ func lint(script string, src []byte) ([]byte, error) {
 	return bytes.ReplaceAll(out, []byte("In - line"), []byte("In "+script+" line")), nil
 }
 
+// shellStartup reports a variable bash reads at startup that could run
+// code before the approved bytes, or change how they run: a startup
+// file, imported shell options, or an exported function.
+func shellStartup(name string) bool {
+	switch name {
+	case "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS",
+		"POSIXLY_CORRECT", "BASH_COMPAT", "GLOBIGNORE", "CDPATH":
+		return true
+	}
+	return strings.HasPrefix(name, "BASH_FUNC_")
+}
+
+// withoutEnv returns env without the variables whose name drop reports.
+func withoutEnv(env []string, drop func(name string) bool) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		name, _, _ := strings.Cut(kv, "=")
+		if !drop(name) {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
 // show writes src to out with line numbers, highlighted as bash
 // when color is set. Line numbers are never colored.
-func show(src []byte, out io.Writer, color bool) error {
+func show(src []byte, job string, con Console) error {
+	text, n, err := listing(src, con.Color)
+	if err != nil {
+		return err
+	}
+	if !paged(n, con) {
+		_, err := con.Out.Write(text)
+		return err
+	}
+	if err := con.Page(text); err != nil {
+		// A missing or broken pager must not block the review.
+		pterm.Warning.WithWriter(con.Err).Printfln("%v; showing the script inline", err)
+		_, err := con.Out.Write(text)
+		return err
+	}
+	pterm.Info.WithWriter(con.Err).Printfln("%s: %d lines, reviewed in the pager", job, n)
+	return nil
+}
+
+// paged reports whether an n-line listing goes to the pager: there is
+// one, and the listing would push the prompt below it off the screen.
+func paged(n int, con Console) bool {
+	const prompt = 2 // the Run? line and its answer
+	return con.Page != nil && con.Height > 0 && n+prompt > con.Height
+}
+
+// listing numbers src's lines, highlighting them when color is set, and
+// returns the text with its line count.
+func listing(src []byte, color bool) ([]byte, int, error) {
 	text := strings.TrimSuffix(string(src), "\n")
 	reset := ""
 	if color {
 		var buf strings.Builder
 		if err := quick.Highlight(&buf, text, "bash", "terminal256", "monokai"); err != nil {
-			return fmt.Errorf("highlighting: %w", err)
+			return nil, 0, fmt.Errorf("highlighting: %w", err)
 		}
 		text, reset = buf.String(), "\x1b[0m"
 	}
@@ -343,8 +439,7 @@ func show(src []byte, out io.Writer, color bool) error {
 	for i, l := range lines {
 		fmt.Fprintf(&buf, "%s%*d  %s\n", reset, width, i+1, l)
 	}
-	_, err := out.Write(buf.Bytes())
-	return err
+	return buf.Bytes(), len(lines), nil
 }
 
 // askConsent prompts on out and reads the answer from in. Anything
