@@ -240,6 +240,10 @@ func TestRunCleansShellEnv(t *testing.T) {
 	t.Setenv("BASHOPTS", "extglob")
 	t.Setenv("BASH_FUNC_probe_fn%%", "() { echo injected; }")
 	t.Setenv("BASH_FUNC_other%%", "() { :; }")
+	t.Setenv("POSIXLY_CORRECT", "1")
+	t.Setenv("BASH_COMPAT", "31")
+	t.Setenv("GLOBIGNORE", "*")
+	t.Setenv("CDPATH", tmp)
 	t.Setenv("WORK_NORMAL", "kept")
 	src := []byte(shebangLine + "env > " + envOut + "\n" +
 		"declare -F probe_fn >/dev/null && echo FUNC_DEFINED=1 >> " + envOut + "\n" +
@@ -254,6 +258,7 @@ func TestRunCleansShellEnv(t *testing.T) {
 	}
 	var leaked []string
 	for _, k := range []string{"BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS",
+		"POSIXLY_CORRECT", "BASH_COMPAT", "GLOBIGNORE", "CDPATH",
 		"BASH_FUNC_probe_fn%%", "BASH_FUNC_other%%", "FUNC_DEFINED"} {
 		if _, ok := env[k]; ok {
 			leaked = append(leaked, k)
@@ -415,7 +420,7 @@ func TestTemplateLints(t *testing.T) {
 	if _, err := exec.LookPath("shellcheck"); err != nil {
 		t.Skip("shellcheck not installed")
 	}
-	cmd := exec.Command("shellcheck", "--norc", "-s", "bash", "-e", "SC1091", "scripts/template.sh")
+	cmd := exec.Command("shellcheck", "--norc", "-s", "bash", "scripts/template.sh")
 	cmd.Env = withoutEnv(os.Environ(), func(k string) bool { return k == "SHELLCHECK_OPTS" })
 	out, err := cmd.CombinedOutput()
 	assert.NoError(t, err, "shellcheck template.sh: %s", out)
@@ -589,4 +594,16 @@ func TestExecFallsBackWhenPagerFails(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, out.String(), "10  echo hi", "listing not shown inline")
 	assert.Contains(t, errOut.String(), "showing the script inline")
+}
+
+// TestListSkipsSymlinkedJobs checks that the picker never offers a job
+// Exec would refuse.
+func TestListSkipsSymlinkedJobs(t *testing.T) {
+	work := filepath.Join(t.TempDir(), plan.DirName)
+	require.NoError(t, os.MkdirAll(work, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(work, "real.sh"), []byte(shebangLine), 0o644))
+	require.NoError(t, os.Symlink("real.sh", filepath.Join(work, "link.sh")))
+	jobs, err := List(work)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"real"}, jobs)
 }

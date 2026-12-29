@@ -25,10 +25,12 @@ import (
 // nothing to sync) and just runs the sprint fetch + reconcile, so a
 // resync works without having to cd back to a branch.
 func runSprintOnly(dryRun bool) error {
-	spinner, _ := pterm.DefaultSpinner.WithText("syncing sprint").Start()
+	area := startLive()
+	spinner := area.spinner("syncing sprint")
 	sprintRes := fetchSprint(nil)
 	sprintOut, sprintActions, serr := planSprint(sprintRes, dryRun)
 	stopSprintSpinner(spinner, sprintRes, serr)
+	area.stop()
 	sprintOut.flushLines()
 	if serr != nil {
 		return serr

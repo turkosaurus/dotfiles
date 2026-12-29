@@ -97,7 +97,7 @@ Anything that changes state outside the repo (deploys, migrations, bulk API call
    - Give every wait its bound up front (`info "waiting up to 15 min for superset to be stable"`) and report progress inside the loop, at least once a minute (`info "waiting for superset: 180s of 900s"`). A silent poll looks like a hang.
    - Silence a command's own output (`>/dev/null`, `2>/dev/null`) only when it would show a secret; otherwise let its progress through.
    - The template shows each of these.
-5. Check it with `bash -n .work/<job>.sh` and `shellcheck .work/<job>.sh`, then hand off: tell the user `work exec <job>`.
+5. Check it with `bash -n .work/<job>.sh` and `shellcheck --norc -s bash .work/<job>.sh`, the same check `work exec` shows the user, then hand off: tell the user `work exec <job>`.
 6. Afterwards read `.work/<job>.log`. A last line `reject: <reason>` means fix and hand off again; otherwise the log holds the output.
 
 The `Run? [y/N]` prompt is the consent. Do not add `LIVE`, `DRY_RUN`, or `--yes` gates that make `y` a no-op; to preview a payload, print it with `info` and send in the same run, or write a separate preview job.

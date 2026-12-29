@@ -50,6 +50,10 @@ func List(workDir string) ([]string, error) {
 		if job == "lib" || job == "template" || plan.ValidJobName(job) != nil {
 			continue
 		}
+		// Exec refuses a symlinked job, so the picker never offers one.
+		if fi, err := os.Lstat(m); err != nil || fi.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
 		jobs = append(jobs, job)
 	}
 	return jobs, nil
@@ -353,7 +357,7 @@ func lint(script string, src []byte) ([]byte, error) {
 	// The user's .shellcheckrc and SHELLCHECK_OPTS could turn on
 	// external sources, pulling text from outside the script into the
 	// review. Only the script itself is checked.
-	cmd := exec.Command("shellcheck", "--norc", "-s", "bash", "-e", "SC1091", "-")
+	cmd := exec.Command("shellcheck", "--norc", "-s", "bash", "-")
 	cmd.Stdin = bytes.NewReader(src)
 	cmd.Env = withoutEnv(os.Environ(), func(k string) bool { return k == "SHELLCHECK_OPTS" })
 	// Findings exit non-zero and are only advice; so is a failed run.
@@ -370,7 +374,8 @@ func lint(script string, src []byte) ([]byte, error) {
 // file, imported shell options, or an exported function.
 func shellStartup(name string) bool {
 	switch name {
-	case "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS":
+	case "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS",
+		"POSIXLY_CORRECT", "BASH_COMPAT", "GLOBIGNORE", "CDPATH":
 		return true
 	}
 	return strings.HasPrefix(name, "BASH_FUNC_")
