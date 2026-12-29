@@ -25,6 +25,13 @@ type sprintFetchResult struct {
 	disabled bool // config.sprint.project_url is empty
 }
 
+// sprintItems and viewerLogin fetch the sprint board's items and the
+// authenticated user from GitHub. Tests swap them for fakes.
+var (
+	sprintItems = gh.SprintItems
+	viewerLogin = gh.Login
+)
+
 // fetchSprint reads config, resolves assignees, and fetches project items.
 // Split out from reconcileSprint so fetchAll can overlap the fetch with
 // the worktree loop. onFirstReply, when set, is invoked once the very
@@ -55,7 +62,7 @@ func fetchSprint(onFirstReply func()) sprintFetchResult {
 		return sprintFetchResult{config: c, disabled: true}
 	}
 
-	items, err := gh.SprintItems(owner, num, assignees, onFirstReply)
+	items, err := sprintItems(owner, num, assignees, onFirstReply)
 	if err != nil {
 		return sprintFetchResult{err: fmt.Errorf("sprint: %w", err)}
 	}
@@ -488,7 +495,7 @@ func resolveAssignees(cfg []string) ([]string, error) {
 		}
 		if a == "@me" {
 			if meCache == "" {
-				login, err := gh.Login()
+				login, err := viewerLogin()
 				if err != nil {
 					return nil, err
 				}

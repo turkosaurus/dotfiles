@@ -81,7 +81,7 @@ Never pass `-y` or `--yes` to `work`. It is the user's shortcut for their own pr
 
 GitHub's footer is the record. When a footer was changed on GitHub and the local checklist was not, sync imports GitHub's list (items and confirmations); a plan with no checklist that was never synced takes the footer GitHub has. A change on both sides is a conflict, reported with the diff, and nothing is written for that URL.
 
-Footers carry item text only. Jobs are local: a footer never names a job or holds a script, and an item imported from GitHub keeps the `jobs` of the local item with the same section and text. A new item from GitHub has no jobs. Sync never creates or changes `.work/<job>.sh`.
+Footers carry item text only. Jobs are local: a footer never names a job or holds a script, and an item imported from GitHub keeps the `jobs` of the local item with the same section and text. A new item from GitHub has no jobs, and an item GitHub renamed or removed takes its job links with it; sync names each link it drops, so you can attach the job again with `work meta put`. Sync never creates or changes `.work/<job>.sh`.
 
 `work sync -a` ends by listing your open PRs that no plan holds, as `work new <pr-url>` lines. It never creates them; mention them to the user rather than running them.
 

@@ -224,6 +224,7 @@ func TestPrintFooterReportLevels(t *testing.T) {
 		{footersync.Drift, pterm.Warning, false},
 		{footersync.MergedOpen, pterm.Warning, false},
 		{footersync.Closable, pterm.Info, false},
+		{footersync.Unlinked, pterm.Warning, false},
 		{footersync.Conflict, pterm.Error, true},
 		{footersync.Aborted, pterm.Error, true},
 		{footersync.Failed, pterm.Error, true},
@@ -237,6 +238,13 @@ func TestPrintFooterReportLevels(t *testing.T) {
 		assert.Contains(t, out.String(), label, "kind %d", tt.kind)
 		assert.Equal(t, tt.err, syncErrors == 1, "kind %d counted", tt.kind)
 	}
+}
+
+func TestFooterLineNamesLostJob(t *testing.T) {
+	got := footerLine(footersync.Outcome{Kind: footersync.Unlinked,
+		URL: "https://github.com/o/r/issues/1", Reason: "roll-prod (deploy: roll)"})
+	assert.Equal(t, "footer: import of https://github.com/o/r/issues/1 "+
+		"dropped job link roll-prod (deploy: roll)", got)
 }
 
 func TestTransition(t *testing.T) {

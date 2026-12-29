@@ -61,6 +61,39 @@ func TestSyncFootersImportKeepsLocalJobs(t *testing.T) {
 	assert.Empty(t, d[1].Jobs)
 }
 
+// TestSyncFootersImportReportsLostJobs checks that an import renaming or
+// removing an item names every local job link it drops.
+func TestSyncFootersImportReportsLostJobs(t *testing.T) {
+	plantest.WorkDir(t)
+	noGitHub(t, nil)
+	dir, p := plantest.Stub(t, fsIssue)
+	p.Issues[0].Change = []plan.Item{{Action: "retry", Jobs: []string{"retry-test"}}}
+	p.Issues[0].Deploy = []plan.Item{
+		{Action: "roll", Jobs: []string{"roll-plan", "roll-prod"}},
+		{Action: "announce", Jobs: []string{"post-ops"}},
+		{Action: "keep", Jobs: []string{"kept-job"}},
+	}
+	require.NoError(t, writeBase(dir, fsIssue, renderIssue(p.Issues[0])))
+	// GitHub renamed roll, removed retry and announce, and kept keep.
+	remote := renderIssue(plan.Issue{Deploy: []plan.Item{
+		{Action: "roll out"},
+		{Action: "keep"},
+	}})
+	store := newFakeStore(map[string]string{fsIssue: remote})
+	rep, err := syncFooters(dir, &p, store, true, yes)
+	require.NoError(t, err)
+	require.Len(t, rep.Of(Imported), 1, "report = %+v", rep)
+	assert.Equal(t, []Outcome{
+		{Kind: Unlinked, URL: fsIssue, Reason: "retry-test (changes: retry)"},
+		{Kind: Unlinked, URL: fsIssue, Reason: "roll-plan (deploy: roll)"},
+		{Kind: Unlinked, URL: fsIssue, Reason: "roll-prod (deploy: roll)"},
+		{Kind: Unlinked, URL: fsIssue, Reason: "post-ops (deploy: announce)"},
+	}, rep.Of(Unlinked))
+	d := p.Issues[0].Deploy
+	require.Len(t, d, 2, "deploy = %+v", d)
+	assert.Equal(t, []string{"kept-job"}, d[1].Jobs)
+}
+
 func TestSyncFootersRewritesLegacyFooter(t *testing.T) {
 	plantest.WorkDir(t)
 	noGitHub(t, nil)
