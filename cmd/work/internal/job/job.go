@@ -161,7 +161,9 @@ func run(script string, src []byte, logPath string, in io.Reader, out io.Writer,
 	cmd.Env = append(os.Environ(), "WORK_LIB=/dev/fd/3")
 	if color {
 		// The job writes to a pipe, so it can't see the terminal itself.
-		cmd.Env = append(cmd.Env, "CLICOLOR_FORCE=1")
+		// Only lib.sh reads WORK_COLOR: a convention like CLICOLOR_FORCE
+		// would also color gh's JSON inside the job's own pipes.
+		cmd.Env = append(cmd.Env, "WORK_COLOR=1")
 	}
 	// A process the job backgrounds can hold the output pipe open
 	// after the job exits; stop waiting on it shortly after.
@@ -347,7 +349,10 @@ func show(src []byte, job string, con Console) error {
 		return err
 	}
 	if err := con.Page(text); err != nil {
-		return fmt.Errorf("paging: %w", err)
+		// A missing or broken pager must not block the review.
+		pterm.Warning.WithWriter(con.Err).Printfln("%v; showing the script inline", err)
+		_, err := con.Out.Write(text)
+		return err
 	}
 	pterm.Info.WithWriter(con.Err).Printfln("%s: %d lines, reviewed in the pager", job, n)
 	return nil

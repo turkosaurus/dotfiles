@@ -13,9 +13,10 @@ import (
 )
 
 // live draws sync's spinners and progress bars. pterm's multi printer
-// always draws to stdout, so it runs only when stdout is a terminal.
-// Otherwise each spinner or bar writes to a finalLine, and stop prints
-// the line each one ended on to stderr, keeping stdout for data.
+// draws frames to stdout but moves the cursor on stderr, so it runs only
+// when both are terminals. Otherwise each spinner or bar writes to a
+// finalLine, and stop prints the line each one ended on to stderr,
+// keeping stdout for data.
 type live struct {
 	multi *pterm.MultiPrinter
 	lines []*finalLine
@@ -23,7 +24,7 @@ type live struct {
 
 // startLive starts the live area for one sync.
 func startLive() *live {
-	if !term.IsTerminal(int(os.Stdout.Fd())) {
+	if !term.IsTerminal(int(os.Stdout.Fd())) || !term.IsTerminal(int(os.Stderr.Fd())) {
 		return &live{}
 	}
 	m := pterm.DefaultMultiPrinter

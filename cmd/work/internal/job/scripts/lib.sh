@@ -2,11 +2,13 @@
 # Supplied by `work exec` to every job as $WORK_LIB. Jobs source it.
 
 # color reports whether output on fd (default stderr) should be
-# colored: NO_COLOR disables, CLICOLOR_FORCE enables through a
-# pipe, otherwise only when fd is a terminal.
+# colored: NO_COLOR disables, WORK_COLOR (set by work exec at a color
+# terminal) enables through its pipe, otherwise only when fd is a
+# terminal. WORK_COLOR is work's own, so tools the job runs never see
+# a forced-color variable and keep piping plain output.
 color() {
   local fd=${1:-2}
-  [[ -z ${NO_COLOR:-} ]] && [[ -n ${CLICOLOR_FORCE:-} || -t $fd ]]
+  [[ -z ${NO_COLOR:-} ]] && [[ -n ${WORK_COLOR:-} || -t $fd ]]
 }
 
 # log prints a level label and a message to stderr, styled like work's

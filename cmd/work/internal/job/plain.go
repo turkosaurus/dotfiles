@@ -18,6 +18,7 @@ const (
 	escCSI             // inside ESC [ ..., ended by a byte in 0x40-0x7e
 	escOSC             // inside ESC ] ..., ended by BEL or ESC \
 	escOSCEnd          // ESC seen inside an OSC
+	escNF              // ESC + intermediates (0x20-0x2f), e.g. ESC ( B
 )
 
 // Write drops escape sequences from b and writes the rest. It reports
@@ -39,6 +40,14 @@ func (p *plainWriter) Write(b []byte) (int, error) {
 			case ']':
 				p.state = escOSC
 			default:
+				if c >= 0x20 && c <= 0x2f {
+					p.state = escNF
+				} else {
+					p.state = escText
+				}
+			}
+		case escNF:
+			if c >= 0x30 && c <= 0x7e {
 				p.state = escText
 			}
 		case escCSI:

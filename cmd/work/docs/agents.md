@@ -75,7 +75,9 @@ Review comment status: `open` (synced, no plan yet), `pending` (plan and reply d
 
 ## Syncing with GitHub
 
-`work sync -ay` fetches everything from GitHub: PRs, issues, review comments, sprint stubs, and ticks made on GitHub. It never writes to GitHub. When local checklist changes are waiting it prints a warning such as `--yes cannot approve github updates (2 pending)`; tell the user to run `work sync` on their terminal, which shows the diff and asks before writing. Never try to answer that prompt. Worktrees whose PR merged are removed only when the user syncs on a terminal; from your shell they are left in place with a `non-tty prohibited from removing worktrees` warning, which is expected.
+`work sync -a` fetches everything from GitHub: PRs, issues, review comments, sprint stubs, and ticks made on GitHub. From your shell it never writes to GitHub. When local checklist changes are waiting it prints a warning such as `non-tty prohibited from updating github (2 pending)`; tell the user to run `work sync` on their terminal, which shows the diff and asks before writing. Never try to answer that prompt. Worktrees whose PR merged or closed are removed only when the user syncs on a terminal; from your shell they are left in place with a `kept N worktrees … no terminal to confirm rm` warning, which is expected. Sprint changes that need confirming also wait for the user's sync.
+
+Never pass `-y` or `--yes` to `work`. It is the user's shortcut for their own prompts, and the harness denies it to you.
 
 GitHub's footer is the record. When a footer was changed on GitHub and the local checklist was not, sync imports GitHub's list (items and confirmations); a plan with no checklist that was never synced takes the footer GitHub has. A change on both sides is a conflict, reported with the diff, and nothing is written for that URL.
 
