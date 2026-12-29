@@ -229,12 +229,5 @@
       ]
     }
   },
-  "extraKnownMarketplaces": {
-    "lantern": {
-      "source": {
-        "source": "directory",
-        "path": "/Users/scrubjay/w/skills/jay-update-freshdesk-mcp-readonly"
-      }
-    }
-  }
+  "extraKnownMarketplaces": {}
 }

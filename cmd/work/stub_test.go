@@ -35,7 +35,7 @@ func TestNewIssueStub(t *testing.T) {
 		calls++
 		return plan.Issue{URL: url, Title: "fetched\x1b]0;x\x07"}, nil
 	}
-	url := "https://github.com/getlantern/lab/issues/7"
+	url := "https://github.com/example-org/lab/issues/7"
 	made, err := newIssueStub(url)
 	require.NoError(t, err, "newIssueStub")
 	require.Equal(t, filepath.Join(w, "lab", "7"), made.dir)
@@ -160,9 +160,9 @@ func stubFixture(t *testing.T, slug, repo string) string {
 func TestLinkStub(t *testing.T) {
 	w := tempWorkDir(t)
 	stub := stubFixture(t, "", "")
-	wt := filepath.Join(w, "cloud", "jay-probe")
+	wt := filepath.Join(w, "cloud", "me-probe")
 	require.NoError(t, os.MkdirAll(wt, 0o755))
-	require.NoError(t, seedPlan(wt, "jay-probe"))
+	require.NoError(t, seedPlan(wt, "me-probe"))
 	for range 2 {
 		require.NoError(t, linkStub(stub, wt, "cloud", "probe"), "linkStub")
 	}
@@ -204,7 +204,7 @@ func TestNewFromStub(t *testing.T) {
 	for _, tc := range []struct {
 		name, stubRepo, repo, prefix, want string
 	}{
-		{"stub repo", "cloud", "", "jay-", "cloud jay-probe"},
+		{"stub repo", "cloud", "", "me-", "cloud me-probe"},
 		{"repo flag wins", "cloud", "lab", "", "lab probe"},
 		{"picked repo", "", "", "", "picked probe"},
 	} {
@@ -235,7 +235,7 @@ func TestNewFromStubRefuses(t *testing.T) {
 		name, slug, prefix, want string
 	}{
 		{"no slug", "", "", "work meta put"},
-		{"bad slug", "a..b", "jay-", "jay-a..b"},
+		{"bad slug", "a..b", "me-", "me-a..b"},
 		{"numeric", "4400", "", "branch 4400 would collide with issue stub cloud/4400"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

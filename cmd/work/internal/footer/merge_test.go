@@ -76,20 +76,20 @@ func confirmed(t *testing.T, c string, done bool) string {
 
 func TestApplyChecks(t *testing.T) {
 	iss := plan.Issue{
-		URL: "https://github.com/getlantern/engineering/issues/4400",
+		URL: "https://github.com/example-org/engineering/issues/4400",
 		Deliverable: []plan.Deliverable{
 			{Text: "runbook page for the new probe", Done: true},
-			{Text: "https://github.com/getlantern/lantern-cloud/pull/4412"},
-			{Text: "closes https://github.com/getlantern/lantern-cloud/pull/4418"},
+			{Text: "https://github.com/example-org/app/pull/4412"},
+			{Text: "closes https://github.com/example-org/app/pull/4418"},
 		},
 		Change: []plan.Item{{Action: "write the probe", Done: true}},
 		Deploy: []plan.Item{{Action: "announce in #ops", Confirmation: "thread posted"}},
 	}
 	cs := CheckState{
-		"deliverables\x00runbook page for the new probe":                        false,
-		"deliverables\x00https://github.com/getlantern/lantern-cloud/pull/4412": true,
-		"deploy\x00announce in #ops":                                            true,
-		"changes\x00not an item":                                                true,
+		"deliverables\x00runbook page for the new probe":               false,
+		"deliverables\x00https://github.com/example-org/app/pull/4412": true,
+		"deploy\x00announce in #ops":                                   true,
+		"changes\x00not an item":                                       true,
 	}
 	IssueChecklist(&iss).SetChecks(cs)
 	assert.False(t, iss.Deliverable[0].Done, "issue after apply = %+v", iss)
@@ -97,7 +97,7 @@ func TestApplyChecks(t *testing.T) {
 	assert.True(t, iss.Change[0].Done, "issue after apply = %+v", iss)
 	assert.True(t, iss.Deploy[0].Done, "issue after apply = %+v", iss)
 	pr := plan.PR{
-		URL: "https://github.com/getlantern/lantern-cloud/pull/4418",
+		URL: "https://github.com/example-org/app/pull/4418",
 		Change: []plan.Item{{
 			Action:       "retry probe three times before failing",
 			Confirmation: "unit test covers the retry path",

@@ -38,12 +38,12 @@ func TestIssueRef(t *testing.T) {
 
 func TestStubDir(t *testing.T) {
 	w := plantest.WorkDir(t)
-	got, err := plan.StubDir("https://github.com/getlantern/engineering/issues/4400")
+	got, err := plan.StubDir("https://github.com/example-org/engineering/issues/4400")
 	if assert.NoError(t, err, "StubDir(issue)") {
 		assert.Equal(t, filepath.Join(w, "engineering", "4400"), got)
 	}
 	for _, bad := range []string{
-		"https://github.com/getlantern/engineering/pull/4400",
+		"https://github.com/example-org/engineering/pull/4400",
 		"https://github.com/o/../issues/7",
 		"https://github.com/o/./issues/7",
 		"http://github.com/o/r/issues/7",
@@ -71,7 +71,7 @@ func TestNewStub(t *testing.T) {
 	w := plantest.WorkDir(t)
 	due := time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)
 	iss := plan.Issue{
-		URL:     "https://github.com/getlantern/engineering/issues/4400",
+		URL:     "https://github.com/example-org/engineering/issues/4400",
 		Title:   "Staging returns 419",
 		Project: plan.IssueProject{URL: "https://github.com/orgs/o/projects/1", Status: "Todo"},
 	}

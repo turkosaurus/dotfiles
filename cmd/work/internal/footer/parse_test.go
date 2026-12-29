@@ -10,7 +10,7 @@ import (
 
 func TestParseFooterRoundTrip(t *testing.T) {
 	pr := plan.PR{
-		URL: "https://github.com/getlantern/lantern-cloud/pull/4418",
+		URL: "https://github.com/example-org/app/pull/4418",
 		Change: []plan.Item{{
 			Action:       "retry probe three times before failing",
 			Confirmation: "unit test covers the retry path",
@@ -31,11 +31,11 @@ func TestParseFooterRoundTrip(t *testing.T) {
 	assert.Equal(t, want, parsed.sections)
 
 	iss := plan.Issue{
-		URL: "https://github.com/getlantern/engineering/issues/4400",
+		URL: "https://github.com/example-org/engineering/issues/4400",
 		Deliverable: []plan.Deliverable{
 			{Text: "runbook page for the new probe", Done: true},
-			{Text: "https://github.com/getlantern/lantern-cloud/pull/4412"},
-			{Text: "closes https://github.com/getlantern/lantern-cloud/pull/4418"},
+			{Text: "https://github.com/example-org/app/pull/4412"},
+			{Text: "closes https://github.com/example-org/app/pull/4418"},
 		},
 		Change: []plan.Item{{Action: "write the probe", Done: true}},
 		Deploy: []plan.Item{{Action: "announce in #ops", Confirmation: "thread posted"}},

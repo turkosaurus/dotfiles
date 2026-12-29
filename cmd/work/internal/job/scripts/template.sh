@@ -13,7 +13,7 @@ fi
 
 # Say what is about to happen, do it, then say how it went.
 info "checking the GitHub API for $target"
-gh api "repos/getlantern/engineering" >/dev/null || fail "gh api unreachable"
+gh api "repos/example-org/engineering" >/dev/null || fail "gh api unreachable"
 info "GitHub API reachable"
 
 # A wait states its bound first and reports progress while it waits,

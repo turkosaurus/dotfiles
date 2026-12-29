@@ -75,7 +75,7 @@ func TestValidate(t *testing.T) {
 			Comments: []plan.Comment{{Status: "done"}, {Status: ""}}}},
 	}
 	require.NoError(t, plan.Validate(stub, ok), "valid plan refused")
-	ok.Repo = "lantern-cloud.v2"
+	ok.Repo = "app.v2"
 	require.NoError(t, plan.Validate(stub, ok), "plain repo name refused")
 	bare := plan.Plan{Status: plan.StatusOpen, Issues: []plan.Issue{{URL: issA, Title: "t"}}}
 	assert.NoError(t, plan.Validate(wt, bare), "bare worktree issue refused")

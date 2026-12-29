@@ -42,10 +42,10 @@ func TestConfigBranchPrefix(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "xdg"))
 	cfg := filepath.Join(tmp, "config.toml")
 	t.Setenv("WORK_CONFIG", cfg)
-	require.NoError(t, os.WriteFile(cfg, []byte("[path]\nbranch_prefix = 'jay-'\n"), 0o644))
+	require.NoError(t, os.WriteFile(cfg, []byte("[path]\nbranch_prefix = 'me-'\n"), 0o644))
 	c, err := loadConfig()
 	require.NoError(t, err)
-	assert.Equal(t, "jay-", c.Path.BranchPrefix)
+	assert.Equal(t, "me-", c.Path.BranchPrefix)
 	var tmpl config
 	require.NoError(t, toml.Unmarshal([]byte(defaultConfigTemplate), &tmpl), "template")
 	assert.Contains(t, defaultConfigTemplate, "branch_prefix")

@@ -33,7 +33,7 @@ source = ""
 worktrees = "~/w"
 # Where your clones live (informational, for now). Default: ~/p.
 repos = "~/p"
-# Prefix for branches made from a stub's slug, e.g. "jay-"; empty for none.
+# Prefix for branches made from a stub's slug, e.g. "me-"; empty for none.
 branch_prefix = ""
 
 [sprint]
@@ -137,7 +137,7 @@ type pathConfig struct {
 	// to `work new .` from). Default: ~/p.
 	Repos string `toml:"repos"`
 	// BranchPrefix is prepended to a stub's slug to name the branch
-	// `work .` creates from it, e.g. "jay-". Empty for none.
+	// `work .` creates from it, e.g. "me-". Empty for none.
 	BranchPrefix string `toml:"branch_prefix"`
 }
 
