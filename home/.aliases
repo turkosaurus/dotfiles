@@ -5,7 +5,55 @@ alias gst='git status'
 alias gss='git status --short'
 alias gco='git checkout'
 alias gd='git diff'
-alias gmm='git pull --no-rebase --no-edit origin main'
+
+# gmm merges origin's main into the current branch and fast-forwards the
+# local main branch too, so everything that reads main sees the same one:
+# the main checkout (live dotfiles run from there) and diff views that
+# fall back to local main. It never switches a branch or touches a
+# checkout with uncommitted changes.
+unalias gmm 2>/dev/null
+gmm() {
+  local cur main_wt first_wt first_branch
+  if ! git fetch origin main; then
+    echo "gmm: fetch failed" >&2
+    return 1
+  fi
+  # Diff views find main through origin/HEAD; a clone can lack it.
+  if ! git rev-parse -q --verify refs/remotes/origin/HEAD >/dev/null; then
+    git remote set-head origin --auto >/dev/null
+  fi
+
+  # Fast-forward local main where it is checked out, or the bare branch.
+  main_wt=$(git worktree list --porcelain | awk '
+    /^worktree / { wt = substr($0, 10) }
+    $0 == "branch refs/heads/main" { print wt; exit }')
+  if [[ -n $main_wt ]]; then
+    if [[ -n $(git -C "$main_wt" status --porcelain --untracked-files=no) ]]; then
+      echo "gmm: $main_wt has uncommitted changes; local main not updated" >&2
+    elif ! git -C "$main_wt" merge --ff-only -q origin/main; then
+      echo "gmm: main in $main_wt can't fast-forward; not updated" >&2
+    fi
+  elif git rev-parse -q --verify refs/heads/main >/dev/null; then
+    if git merge-base --is-ancestor main origin/main; then
+      git branch -f main origin/main
+    else
+      echo "gmm: local main has commits not on origin; not updated" >&2
+    fi
+  fi
+
+  # Say so when the main checkout isn't on main: its files stay as they are.
+  first_wt=$(git worktree list --porcelain | awk '/^worktree / { print substr($0, 10); exit }')
+  first_branch=$(git -C "$first_wt" branch --show-current)
+  if [[ $first_branch != main ]]; then
+    echo "gmm: $first_wt is on ${first_branch:-a detached HEAD}, not main; its files are not updated" >&2
+  fi
+
+  cur=$(git branch --show-current)
+  if [[ $cur == main ]]; then
+    return 0
+  fi
+  git merge --no-edit --autostash origin/main
+}
 
 alias ww='work -wW'
 alias ws='work status'
