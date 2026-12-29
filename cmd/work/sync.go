@@ -25,10 +25,12 @@ import (
 // nothing to sync) and just runs the sprint fetch + reconcile, so a
 // resync works without having to cd back to a branch.
 func runSprintOnly(dryRun bool) error {
-	spinner, _ := pterm.DefaultSpinner.WithText("syncing sprint").Start()
+	area := startLive()
+	spinner := area.spinner("syncing sprint")
 	sprintRes := fetchSprint(nil)
 	sprintOut, sprintActions, serr := planSprint(sprintRes, dryRun)
 	stopSprintSpinner(spinner, sprintRes, serr)
+	area.stop()
 	sprintOut.flushLines()
 	if serr != nil {
 		return serr
@@ -138,14 +140,8 @@ func fetchOne(dryRun bool, pushes *[]footersync.Push) error {
 	// Sprint fetch runs concurrently with syncRoot; reconcile still waits
 	// for syncRoot + auto-close so trackedPlans reads a consistent view.
 	area := startLive()
-	sprintSpinner, _ := pterm.DefaultSpinner.
-		WithText("syncing sprint").
-		WithWriter(area.NewWriter()).
-		Start()
-	wtSpinner, _ := pterm.DefaultSpinner.
-		WithText(fmt.Sprintf("syncing %s", wt)).
-		WithWriter(area.NewWriter()).
-		Start()
+	sprintSpinner := area.spinner("syncing sprint")
+	wtSpinner := area.spinner(fmt.Sprintf("syncing %s", wt))
 
 	sprintCh := make(chan sprintFetchResult, 1)
 	go func() { sprintCh <- fetchSprint(nil) }()
@@ -441,10 +437,7 @@ func fetchAll(dryRun bool, pushes *[]footersync.Push) error {
 	// Sprint spinner first (top of the stacked MultiPrinter area), then the
 	// worktree progress bar below. WithRemoveWhenDone drops the bar frame
 	// on Stop so we can print an OK line in its place.
-	sprintSpinner, _ := pterm.DefaultSpinner.
-		WithText("syncing sprint").
-		WithWriter(area.NewWriter()).
-		Start()
+	sprintSpinner := area.spinner("syncing sprint")
 	wtWriter := area.NewWriter()
 	wtBar, _ := pterm.DefaultProgressbar.
 		WithTotal(len(wts)).
@@ -700,7 +693,7 @@ func printFooterReport(w io.Writer, rep footersync.Report) {
 		switch o.Kind {
 		case footersync.Conflict, footersync.Aborted, footersync.Failed:
 			printSyncError(w, "%s", line)
-		case footersync.Drift, footersync.MergedOpen:
+		case footersync.Drift, footersync.MergedOpen, footersync.Unlinked:
 			pterm.Warning.WithWriter(w).Println(line)
 		case footersync.Closable:
 			pterm.Info.WithWriter(w).Println(line)
@@ -747,6 +740,8 @@ func footerLine(o footersync.Outcome) string {
 		return fmt.Sprintf("footer: %s merged but %s is still open", o.Reason, o.URL)
 	case footersync.Closable:
 		return "ready to close: " + o.URL
+	case footersync.Unlinked:
+		return fmt.Sprintf("footer: import of %s dropped job link %s", o.URL, o.Reason)
 	}
 	return fmt.Sprintf("footer: %s: %s", o.URL, o.Reason)
 }

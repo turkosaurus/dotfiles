@@ -50,6 +50,10 @@ func List(workDir string) ([]string, error) {
 		if job == "lib" || job == "template" || plan.ValidJobName(job) != nil {
 			continue
 		}
+		// Exec refuses a symlinked job, so the picker never offers one.
+		if fi, err := os.Lstat(m); err != nil || fi.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
 		jobs = append(jobs, job)
 	}
 	return jobs, nil
@@ -158,7 +162,7 @@ func run(script string, src []byte, logPath string, in io.Reader, out io.Writer,
 	cmd.Stdout = w
 	cmd.Stderr = w
 	cmd.ExtraFiles = []*os.File{lib}
-	cmd.Env = append(os.Environ(), "WORK_LIB=/dev/fd/3")
+	cmd.Env = append(withoutEnv(os.Environ(), shellStartup), "WORK_LIB=/dev/fd/3")
 	if color {
 		// The job writes to a pipe, so it can't see the terminal itself.
 		// Only lib.sh reads WORK_COLOR: a convention like CLICOLOR_FORCE
@@ -256,10 +260,11 @@ func openLog(logPath string) (*os.File, error) {
 	return f, nil
 }
 
-// read reads dir/.work/<job>.sh. The name must be a valid job name
-// and the script a regular file inside dir, so exec only shows and runs
-// a file the user keeps in the worktree. A missing script is
-// fs.ErrNotExist.
+// read reads dir/.work/<job>.sh. The name must be a valid job name,
+// .work a real directory, and the script a regular file inside dir,
+// neither of them a symlink even to a target inside dir, so exec only
+// shows and runs the file the user sees at that path. A missing script
+// is fs.ErrNotExist.
 func read(dir, job string) ([]byte, error) {
 	if err := plan.ValidJobName(job); err != nil {
 		return nil, err
@@ -270,6 +275,23 @@ func read(dir, job string) ([]byte, error) {
 		return nil, err
 	}
 	defer func() { _ = root.Close() }()
+	wi, err := root.Lstat(plan.DirName)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case wi.Mode()&os.ModeSymlink != 0:
+		return nil, fmt.Errorf("%s is a symlink", filepath.Join(dir, plan.DirName))
+	case !wi.IsDir():
+		return nil, fmt.Errorf("%s is not a directory", filepath.Join(dir, plan.DirName))
+	}
+	li, err := root.Lstat(rel)
+	if err != nil {
+		return nil, err
+	}
+	if li.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("%s is a symlink", p)
+	}
 	f, err := root.Open(rel)
 	if err != nil {
 		return nil, err
@@ -281,6 +303,10 @@ func read(dir, job string) ([]byte, error) {
 	}
 	if !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", p)
+	}
+	// A link swapped in between the Lstat and the open is caught here.
+	if !os.SameFile(li, fi) {
+		return nil, fmt.Errorf("%s changed while opening", p)
 	}
 	data, err := io.ReadAll(f)
 	if err != nil {
@@ -318,6 +344,8 @@ func checkChars(script string, src []byte) error {
 func lint(script string, src []byte) ([]byte, error) {
 	syntax := exec.Command("bash", "-n")
 	syntax.Stdin = bytes.NewReader(src)
+	// Checked with the shell options the job runs with; see run.
+	syntax.Env = withoutEnv(os.Environ(), shellStartup)
 	out, err := syntax.CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("syntax error in %s: %s: %w",
@@ -326,8 +354,12 @@ func lint(script string, src []byte) ([]byte, error) {
 	if _, err := exec.LookPath("shellcheck"); err != nil {
 		return nil, fmt.Errorf("shellcheck is required to check %s: %w", script, err)
 	}
-	cmd := exec.Command("shellcheck", "-s", "bash", "-")
+	// The user's .shellcheckrc and SHELLCHECK_OPTS could turn on
+	// external sources, pulling text from outside the script into the
+	// review. Only the script itself is checked.
+	cmd := exec.Command("shellcheck", "--norc", "-s", "bash", "-")
 	cmd.Stdin = bytes.NewReader(src)
+	cmd.Env = withoutEnv(os.Environ(), func(k string) bool { return k == "SHELLCHECK_OPTS" })
 	// Findings exit non-zero and are only advice; so is a failed run.
 	out, err = cmd.CombinedOutput()
 	var ee *exec.ExitError
@@ -335,6 +367,30 @@ func lint(script string, src []byte) ([]byte, error) {
 		out = fmt.Appendf(out, "shellcheck %s: %v\n", script, err)
 	}
 	return bytes.ReplaceAll(out, []byte("In - line"), []byte("In "+script+" line")), nil
+}
+
+// shellStartup reports a variable bash reads at startup that could run
+// code before the approved bytes, or change how they run: a startup
+// file, imported shell options, or an exported function.
+func shellStartup(name string) bool {
+	switch name {
+	case "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS",
+		"POSIXLY_CORRECT", "BASH_COMPAT", "GLOBIGNORE", "CDPATH":
+		return true
+	}
+	return strings.HasPrefix(name, "BASH_FUNC_")
+}
+
+// withoutEnv returns env without the variables whose name drop reports.
+func withoutEnv(env []string, drop func(name string) bool) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		name, _, _ := strings.Cut(kv, "=")
+		if !drop(name) {
+			out = append(out, kv)
+		}
+	}
+	return out
 }
 
 // show writes src to out with line numbers, highlighted as bash

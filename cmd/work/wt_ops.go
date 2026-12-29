@@ -11,7 +11,6 @@ import (
 
 	"atomicgo.dev/keyboard/keys"
 	"github.com/pterm/pterm"
-	"github.com/turkosaurus/dotfiles/cmd/work/internal/gh"
 	"github.com/turkosaurus/dotfiles/cmd/work/internal/plan"
 	"github.com/turkosaurus/dotfiles/cmd/work/internal/tty"
 )
@@ -157,7 +156,7 @@ func runClean(c *cleanCmd) error {
 				checks[i] = check{wt: wt, skip: "no origin"}
 				return
 			}
-			info, err := gh.PRForBranch(owner, repo, wt.Branch)
+			info, err := prBranchLookup(owner, repo, wt.Branch)
 			if err != nil {
 				checks[i] = check{wt: wt, skip: fmt.Sprintf("pr lookup: %v", err)}
 				return

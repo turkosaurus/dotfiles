@@ -115,6 +115,37 @@ func (pf Parsed) Apply(c Checklist) error {
 	return nil
 }
 
+// LostJob is a job link that Apply would drop: its item has no match by
+// section and text in the parsed list. Item is the item's KeyLabel.
+type LostJob struct {
+	Job, Item string
+}
+
+// LostJobs lists, in c's order, each job link in c that Apply of pf
+// would drop, because GitHub renamed or removed its item.
+func (pf Parsed) LostJobs(c Checklist) []LostJob {
+	kept := map[string]bool{}
+	for _, k := range pf.keys() {
+		kept[k] = true
+	}
+	var lost []LostJob
+	for _, s := range []struct {
+		name  string
+		items []plan.Item
+	}{{sectionChanges, *c.change}, {sectionDeploy, *c.deploy}} {
+		for _, it := range s.items {
+			k := checkKey(s.name, it.Action)
+			if kept[k] {
+				continue
+			}
+			for _, job := range it.Jobs {
+				lost = append(lost, LostJob{Job: job, Item: KeyLabel(k)})
+			}
+		}
+	}
+	return lost
+}
+
 // itemJobs maps each change and deploy item's CheckState key to its jobs.
 func itemJobs(change, deploy []plan.Item) map[string][]string {
 	jobs := map[string][]string{}

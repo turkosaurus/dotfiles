@@ -23,7 +23,7 @@ In herdr, every worktree is scoped to a space. The first tab belongs to the orch
 For other TOML files (e.g. `mise.toml`, config files), use `yq -p toml -o toml -i` — never `sed`, `awk`, or hand-editing when doing bulk changes.
 
 ## usage rules
-- Commit freely on work branches; never commit to `main`. Push and merge only after I approve the permission prompt.
+- Commit freely on work branches; never commit to `main`. Push only after I approve the permission prompt. Never merge.
 - Permissions should allow extensive read, very limited write, edit permissions at `~/dotfiles/home/.claude/settings.base.json` and run `dotsync -lv` to sync.
 - If the same permission needs to be requested repeatedly, write a script with narrow permissions that I can review and approve for the session.
 - All config or learned behavior should be exclusively in ~/dotfiles

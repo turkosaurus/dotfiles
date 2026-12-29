@@ -226,6 +226,49 @@ func TestRunTeesLog(t *testing.T) {
 		"log should have both runs appended")
 }
 
+// TestRunCleansShellEnv checks that nothing in work's environment can
+// run code before the approved bytes, or change how bash runs them.
+func TestRunCleansShellEnv(t *testing.T) {
+	tmp := t.TempDir()
+	sourced := filepath.Join(tmp, "sourced")
+	startup := filepath.Join(tmp, "startup.sh")
+	require.NoError(t, os.WriteFile(startup, []byte("echo ran > "+sourced+"\n"), 0o644))
+	envOut := filepath.Join(tmp, "env")
+	t.Setenv("BASH_ENV", startup)
+	t.Setenv("ENV", startup)
+	t.Setenv("SHELLOPTS", "xtrace")
+	t.Setenv("BASHOPTS", "extglob")
+	t.Setenv("BASH_FUNC_probe_fn%%", "() { echo injected; }")
+	t.Setenv("BASH_FUNC_other%%", "() { :; }")
+	t.Setenv("POSIXLY_CORRECT", "1")
+	t.Setenv("BASH_COMPAT", "31")
+	t.Setenv("GLOBIGNORE", "*")
+	t.Setenv("CDPATH", tmp)
+	t.Setenv("WORK_NORMAL", "kept")
+	src := []byte(shebangLine + "env > " + envOut + "\n" +
+		"declare -F probe_fn >/dev/null && echo FUNC_DEFINED=1 >> " + envOut + "\n" +
+		"exit 0\n")
+	code, err := run("j.sh", src, filepath.Join(tmp, "j.log"), nil, io.Discard, false)
+	require.NoError(t, err)
+	require.Equal(t, 0, code)
+	env := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(readFile(t, envOut)), "\n") {
+		k, v, _ := strings.Cut(line, "=")
+		env[k] = v
+	}
+	var leaked []string
+	for _, k := range []string{"BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS",
+		"POSIXLY_CORRECT", "BASH_COMPAT", "GLOBIGNORE", "CDPATH",
+		"BASH_FUNC_probe_fn%%", "BASH_FUNC_other%%", "FUNC_DEFINED"} {
+		if _, ok := env[k]; ok {
+			leaked = append(leaked, k)
+		}
+	}
+	assert.Empty(t, leaked, "the job saw these")
+	assert.Equal(t, "kept", env["WORK_NORMAL"], "a normal variable was dropped")
+	assert.NoFileExists(t, sourced, "BASH_ENV ran before the job")
+}
+
 func TestRunLogSymlinkRefused(t *testing.T) {
 	dir := t.TempDir()
 	outside := filepath.Join(t.TempDir(), "victim")
@@ -336,6 +379,55 @@ func TestLibSH(t *testing.T) {
 	assert.NoError(t, err, "bash -n template.sh: %s", out)
 }
 
+// TestLintIgnoresUserConfig checks that neither a .shellcheckrc nor
+// SHELLCHECK_OPTS can make lint follow a source outside the script:
+// its parse errors, and its text, must never reach the review.
+func TestLintIgnoresUserConfig(t *testing.T) {
+	if _, err := exec.LookPath("shellcheck"); err != nil {
+		t.Skip("shellcheck not installed")
+	}
+	const marker = "MARKER_OUTSIDE_7f3a"
+	outside := filepath.Join(t.TempDir(), "outside.sh")
+	require.NoError(t, os.WriteFile(outside, []byte("if then fi ) "+marker+"\n"), 0o644))
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".shellcheckrc"),
+		[]byte("external-sources=true\n"), 0o644))
+	t.Chdir(dir)
+	src := []byte(shebangLine + "# shellcheck source=" + outside + "\nsource " + outside + "\necho hi\n")
+	for _, opts := range []string{"", "-x", "-x -P /"} {
+		if opts == "" {
+			unsetEnv(t, "SHELLCHECK_OPTS")
+		} else {
+			t.Setenv("SHELLCHECK_OPTS", opts)
+		}
+		out, err := lint("j.sh", src)
+		require.NoError(t, err, "SHELLCHECK_OPTS=%q", opts)
+		assert.NotContains(t, string(out), "SC1094", "SHELLCHECK_OPTS=%q followed the source", opts)
+		assert.NotContains(t, string(out), marker, "SHELLCHECK_OPTS=%q leaked the outside file", opts)
+	}
+}
+
+// unsetEnv unsets key for the test and restores it afterwards.
+func unsetEnv(t *testing.T, key string) {
+	t.Helper()
+	t.Setenv(key, "") // registers the restore
+	require.NoError(t, os.Unsetenv(key))
+}
+
+// TestTemplateLints checks the job template agents copy passes the
+// check exec applies, so a fresh job starts clean.
+func TestTemplateLints(t *testing.T) {
+	if _, err := exec.LookPath("shellcheck"); err != nil {
+		t.Skip("shellcheck not installed")
+	}
+	cmd := exec.Command("shellcheck", "--norc", "-s", "bash", "scripts/template.sh")
+	cmd.Env = withoutEnv(os.Environ(), func(k string) bool { return k == "SHELLCHECK_OPTS" })
+	out, err := cmd.CombinedOutput()
+	assert.NoError(t, err, "shellcheck template.sh: %s", out)
+	out, err = exec.Command("/bin/bash", "-n", "scripts/template.sh").CombinedOutput()
+	assert.NoError(t, err, "/bin/bash -n template.sh: %s", out)
+}
+
 func TestReadRefusesOutsideLinks(t *testing.T) {
 	outside := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(outside, "j.sh"), []byte(shebangLine), 0o644))
@@ -358,6 +450,32 @@ func TestReadRefusesOutsideLinks(t *testing.T) {
 	t.Run("parent path", func(t *testing.T) {
 		_, err := read(linkedJob, "../x")
 		assert.Error(t, err, "accepted ../x")
+	})
+}
+
+// TestReadRefusesInTreeLinks checks that a symlinked .work or job is
+// refused even when its target stays inside the worktree.
+func TestReadRefusesInTreeLinks(t *testing.T) {
+	t.Run("symlinked .work", func(t *testing.T) {
+		dir := t.TempDir()
+		real := filepath.Join(dir, "real")
+		require.NoError(t, os.Mkdir(real, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(real, "j.sh"), []byte(shebangLine), 0o644))
+		require.NoError(t, os.Symlink("real", filepath.Join(dir, plan.DirName)))
+		_, err := read(dir, "j")
+		assert.ErrorContains(t, err, "symlink", "read through an in-tree symlinked .work")
+	})
+	t.Run("symlinked job", func(t *testing.T) {
+		dir := t.TempDir()
+		work := filepath.Join(dir, plan.DirName)
+		require.NoError(t, os.Mkdir(work, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(work, "other.sh"), []byte(shebangLine), 0o644))
+		require.NoError(t, os.Symlink("other.sh", filepath.Join(work, "j.sh")))
+		_, err := read(dir, "j")
+		assert.ErrorContains(t, err, "symlink", "read an in-tree symlinked job")
+		// The target itself is a plain job and still reads.
+		_, err = read(dir, "other")
+		assert.NoError(t, err)
 	})
 }
 
@@ -476,4 +594,16 @@ func TestExecFallsBackWhenPagerFails(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, out.String(), "10  echo hi", "listing not shown inline")
 	assert.Contains(t, errOut.String(), "showing the script inline")
+}
+
+// TestListSkipsSymlinkedJobs checks that the picker never offers a job
+// Exec would refuse.
+func TestListSkipsSymlinkedJobs(t *testing.T) {
+	work := filepath.Join(t.TempDir(), plan.DirName)
+	require.NoError(t, os.MkdirAll(work, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(work, "real.sh"), []byte(shebangLine), 0o644))
+	require.NoError(t, os.Symlink("real.sh", filepath.Join(work, "link.sh")))
+	jobs, err := List(work)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"real"}, jobs)
 }
