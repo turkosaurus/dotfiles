@@ -6,11 +6,10 @@ alias gss='git status --short'
 alias gco='git checkout'
 alias gd='git diff'
 
-# gmm merges origin's main into the current branch and fast-forwards the
-# local main branch too, so everything that reads main sees the same one:
-# the main checkout (live dotfiles run from there) and diff views that
-# fall back to local main. It never switches a branch or touches a
-# checkout with uncommitted changes.
+# gmm merges origin/main into the current branch and fast-forwards local main,
+# so the main checkout (where live dotfiles run) and diff views that fall back
+# to local main stay current.
+# It never switches branches or touches a dirty main checkout.
 unalias gmm 2>/dev/null
 gmm() {
   local cur main_wt first_wt first_branch
@@ -23,7 +22,7 @@ gmm() {
     git remote set-head origin --auto >/dev/null
   fi
 
-  # Fast-forward local main where it is checked out, or the bare branch.
+  # Fast-forward main in the worktree holding it, else the branch ref alone.
   main_wt=$(git worktree list --porcelain | awk '
     /^worktree / { wt = substr($0, 10) }
     $0 == "branch refs/heads/main" { print wt; exit }')
@@ -41,7 +40,7 @@ gmm() {
     fi
   fi
 
-  # Say so when the main checkout isn't on main: its files stay as they are.
+  # Warn when the main checkout holds another branch: its files stay stale.
   first_wt=$(git worktree list --porcelain | awk '/^worktree / { print substr($0, 10); exit }')
   first_branch=$(git -C "$first_wt" branch --show-current)
   if [[ $first_branch != main ]]; then
