@@ -44,6 +44,33 @@ local function git(args, cwd)
 	return vim.split(vim.trim(res.stdout or ""), "\n", { trimempty = true })
 end
 
+-- Where this branch left main: the merge-base with origin's default
+-- branch, else a local main or master. Diffing against the
+-- merge-base, not main's tip, keeps commits that landed on main
+-- after the fork out of the view.
+local function main_base(cwd)
+	local def
+	local head = git({ "rev-parse", "--abbrev-ref", "origin/HEAD" }, cwd)
+	if head then
+		def = head[1]
+	else
+		for _, b in ipairs({ "main", "master" }) do
+			if git({ "rev-parse", "--verify", "--quiet", b }, cwd) then
+				def = b
+				break
+			end
+		end
+	end
+	if not def then
+		return nil, "no origin/HEAD, main, or master"
+	end
+	local mb, err = git({ "merge-base", "HEAD", def }, cwd)
+	if not mb then
+		return nil, err
+	end
+	return mb[1]
+end
+
 -- Repo-view state while the file panel is open: root, file list,
 -- current index, and the file buffers given <tab> maps (cleaned up
 -- on close).
@@ -281,9 +308,15 @@ local function file_panel(base)
 	local ns = vim.api.nvim_create_namespace("inline_diff_panel")
 	for i, f in ipairs(st.files) do
 		local s = stats[f]
+		local vt
 		if s then
+			vt = { { "+" .. s[1] .. " ", "GitSignsAdd" }, { "-" .. s[2], "GitSignsDelete" } }
+		elseif st.untracked[f] then
+			vt = { { "new", "GitSignsAdd" } }
+		end
+		if vt then
 			vim.api.nvim_buf_set_extmark(buf, ns, i - 1, 0, {
-				virt_text = { { "+" .. s[1] .. " ", "GitSignsAdd" }, { "-" .. s[2], "GitSignsDelete" } },
+				virt_text = vt,
 				virt_text_pos = "right_align",
 			})
 		end
@@ -365,6 +398,15 @@ local function inline_diff(base, launch)
 	local cur = vim.api.nvim_buf_get_name(0)
 	local is_file = cur ~= "" and vim.fn.filereadable(cur) == 1
 	local cwd = is_file and vim.fs.dirname(cur) or vim.fn.getcwd()
+	-- base: nil (index), a rev, or a resolver like main_base
+	if type(base) == "function" then
+		local sha, rerr = base(cwd)
+		if not sha then
+			vim.notify("inline diff: " .. rerr, vim.log.levels.WARN)
+			return
+		end
+		base = sha
+	end
 	local args = { "diff", "--name-only" }
 	if base then
 		table.insert(args, base)
@@ -373,6 +415,14 @@ local function inline_diff(base, launch)
 	if not files then
 		vim.notify("inline diff: " .. err, vim.log.levels.WARN)
 		return
+	end
+	-- git diff never lists untracked files, which hides anything new
+	-- that is not yet staged or committed
+	local untracked = {}
+	local others = git({ "ls-files", "--others", "--exclude-standard", "--full-name", ":/" }, cwd)
+	for _, f in ipairs(others or {}) do
+		untracked[f] = true
+		table.insert(files, f)
 	end
 	if #files == 0 then
 		vim.notify("no changes", vim.log.levels.INFO)
@@ -398,22 +448,22 @@ local function inline_diff(base, launch)
 		vim.t.inline_diff = true
 		view_tab = vim.api.nvim_get_current_tabpage()
 	end
-	panel_state = { root = root, files = files, idx = idx or 1, mapped = {} }
+	panel_state = { root = root, files = files, untracked = untracked, idx = idx or 1, mapped = {} }
 	inline_diff_enable(base)
 	file_panel(base)
 	panel_open_file()
 end
 
 -- Launch straight into the view: nvim +Diff [file], or +DiffMain
--- to diff against main without having to quote "+Diff main". Both
+-- to diff against where the branch left main. Both
 -- run after the first buffer loads, so gitsigns (event BufEnter)
 -- is already attached.
 vim.api.nvim_create_user_command("Diff", function(opts)
 	inline_diff(opts.args ~= "" and opts.args or nil, true)
 end, { nargs = "?", desc = "Inline diff" })
 vim.api.nvim_create_user_command("DiffMain", function()
-	inline_diff("main", true)
-end, { desc = "Inline diff vs main" })
+	inline_diff(main_base, true)
+end, { desc = "Inline diff vs main merge-base" })
 
 local function diff_close()
 	if not (vim.t.inline_diff or require("gitsigns.config").config.linehl) then
@@ -449,9 +499,9 @@ return {
 		{
 			"<leader>gD",
 			function()
-				inline_diff("main")
+				inline_diff(main_base)
 			end,
-			desc = "Inline diff vs main",
+			desc = "Inline diff vs main merge-base",
 		},
 		{ "<leader>gq", diff_close, desc = "Close diff" },
 		{ "<leader>gQ", "<cmd>confirm qa<cr>", desc = "Quit vim" },
@@ -490,6 +540,8 @@ return {
 	},
 	opts = {
 		signs = signs,
+		-- untracked files in the diff view need signs too
+		attach_to_untracked = true,
 		current_line_blame = true,
 		current_line_blame_formatter = "[<abbrev_sha>] <summary> • <author>, <author_time:%R> ",
 		current_line_blame_opts = {

@@ -8,6 +8,17 @@ Org work is tracked by the `work` CLI under `~/w`: issue stubs, worktrees, and t
 
 Issue and PR descriptions belong to their authors on GitHub. `work sync` owns only the `<!-- work:footer -->` block at the end; never replace a whole description.
 
+Create worktrees with `work new -r <repo> -b <branch>`, never `git worktree add` directly. `work new` puts the checkout at `~/w/<repo>/<branch>/` and seeds its `.work/` plan; a checkout made any other way is invisible to `work list` and `work sync`.
+
+### herdr
+
+In herdr, every worktree is scoped to a space. The first tab belongs to the orchestrator harness, with an optional split pane for human operator shell operations. Each worker shall be given a subsequent tab, named with a single word: a distinct single verb (e.g. "review", "test", "plan", "implement") or noun (e.g. "db", "migration", "overflow", "rate"); always strive to be as descriptive and direct as possible with that one word.
+
+- This overrides the herdr skill's sibling-pane default.
+- Never use `herdr worktree create`: its checkouts land in `~/.herdr/worktrees`, outside `~/w`. Create the worktree with `work new` (see above), then open it as below.
+- Open a worktree's space with `herdr worktree open --cwd <repo> --path ~/w/<repo>/<branch> --no-focus`.
+- Create a worker tab with `herdr tab create --workspace "$HERDR_WORKSPACE_ID" --cwd "$PWD" --label <word> --no-focus` and start the agent in the returned `root_pane`, giving the agent the same name as its tab.
+
 ## editing toml (non-plan)
 For other TOML files (e.g. `mise.toml`, config files), use `yq -p toml -o toml -i` — never `sed`, `awk`, or hand-editing when doing bulk changes.
 
