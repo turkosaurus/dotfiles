@@ -44,12 +44,14 @@ rename_tab = "prefix+,"
 rename_workspace = "prefix+$"
 
 # tmux M-,/M-. and M-arrows: tab and pane moves without the prefix.
+# Setting focus_pane_* replaces the defaults, so the prefix h/j/k/l and
+# prefix arrows are listed again here.
 previous_tab = "alt+,"
 next_tab = "alt+."
-focus_pane_left = "alt+left"
-focus_pane_down = "alt+down"
-focus_pane_up = "alt+up"
-focus_pane_right = "alt+right"
+focus_pane_left = ["prefix+h", "prefix+left", "alt+left"]
+focus_pane_down = ["prefix+j", "prefix+down", "alt+down"]
+focus_pane_up = ["prefix+k", "prefix+up", "alt+up"]
+focus_pane_right = ["prefix+l", "prefix+right", "alt+right"]
 
 # tmux < > swap-window.
 move_tab_previous = "prefix+<"
