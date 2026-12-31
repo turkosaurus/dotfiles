@@ -1,5 +1,9 @@
 # Workflow
 
+## interaction & permisisons
+- question prompts must answer that question clearly and directly before moving on or taking action
+- chained commands or obfuscated permissions should instead be single commands, where permissions permit, or use the `work exec` job, in worktree, for necessarily complicated and sensitive actions
+
 ## plans
 
 Before touching plans or jobs, read `work agents`.
@@ -116,5 +120,5 @@ if err != nil {
 
 ## bash
 - Always use `#!/usr/bin/env bash`
-- Handle errors robustly, the `if !` pattern is nice
+- Handle errors robustly, the `if !` pattern is  preferred over `set -e`
 
