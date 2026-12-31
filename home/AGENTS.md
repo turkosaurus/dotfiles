@@ -1,8 +1,8 @@
 # Workflow
 
-## interaction & permisisons
+## interaction & permissions
 - question prompts must answer that question clearly and directly before moving on or taking action
-- chained commands or obfuscated permissions should instead be single commands, where permissions permit, or use the `work exec` job, in worktree, for necessarily complicated and sensitive actions
+- chained commands or obfuscated permissions should instead be single commands for any command with an `ask` rule, or use the `work exec` job, in worktree, for necessarily complicated and sensitive actions
 
 ## plans
 
