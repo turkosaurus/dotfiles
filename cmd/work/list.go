@@ -79,6 +79,7 @@ type listCmd struct {
 const (
 	iconWorktree = "\uf418" // nf-oct-git_branch
 	iconStub     = "\uf4e7" // nf-oct-issue_draft: issue stub, not started
+	iconMain     = "\uf401" // nf-oct-repo: main checkout outside ~/w
 
 	iconStatusOpen       = "\uf4aa" // nf-oct-circle
 	iconStatusWaiting    = "\uf28c" // nf-fa-pause_circle_o
@@ -246,6 +247,10 @@ func loadInventory(showWT, showStubs bool) ([]inventoryItem, error) {
 		for i := range wts {
 			wt := wts[i] // copy so &wt is stable
 			if wt.Unmigrated || wt.Stub && !showStubs || !wt.Stub && !showWT {
+				continue
+			}
+			// A main checkout on its default branch holds no work.
+			if wt.Main && wt.onDefault() {
 				continue
 			}
 			items = append(items, inventoryItem{Worktree: &wt, PRIndex: -1})
@@ -432,8 +437,11 @@ func truncateTableNames(rows pterm.TableData) {
 
 func worktreeRow(wt worktree, prIndex int) []string {
 	icon := iconWorktree
-	if wt.Stub {
+	switch {
+	case wt.Stub:
 		icon = iconStub
+	case wt.Main:
+		icon = iconMain
 	}
 	status := iconStatusUnknown
 	name := wt.String()
